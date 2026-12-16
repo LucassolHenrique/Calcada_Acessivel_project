@@ -301,12 +301,6 @@ class OccurrenceDatabase:
                     )
             return True
 
-    def delete_occurrence(self, occurrence_id: int) -> bool:
-        """Remove uma ocorrência e suas detecções."""
-        with self._connect() as conn:
-            cur = conn.execute("DELETE FROM occurrences WHERE id = ?", (occurrence_id,))
-            return cur.rowcount > 0
-
     def get_summary_metrics(self) -> dict[str, Any]:
         """Calcula estatísticas consolidadas para o painel da aplicação."""
         with self._connect() as conn:

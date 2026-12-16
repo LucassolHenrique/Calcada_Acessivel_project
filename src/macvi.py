@@ -66,16 +66,6 @@ class MacviReport:
     image_metrics: dict[str, float] = field(default_factory=dict)
     summary: str = ""
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "status": self.status,
-            "trust_score": round(float(self.trust_score), 3),
-            "needs_human_review": bool(self.needs_human_review),
-            "alerts": [a.to_dict() for a in self.alerts],
-            "image_metrics": self.image_metrics,
-            "summary": self.summary,
-        }
-
 
 def compute_iou(
     box_a: tuple[float, float, float, float],

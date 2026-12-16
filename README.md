@@ -11,15 +11,13 @@ Sistema funcional de inteligência artificial e georreferenciamento desenvolvido
 
 ---
 
-## 👥 Integrantes do Grupo
+## 👥 Integrantes do Grupo e Divisão de Responsabilidades
 
-> *(Preencher os nomes completos dos integrantes antes da entrega final)*
-
-- `[Nome do Integrante 1]`
-- `[Nome do Integrante 2]`
-- `[Nome do Integrante 3]`
-- `[Nome do Integrante 4]`
-- `[Nome do Integrante 5]`
+| Integrante | Papel no Projeto | Entregas e Módulos Principais |
+|---|---|---|
+| **Lucas Sol** | Arquitetura, Visão Computacional & IA Multimodal | Integração YOLO/OpenCV (`src/detector.py`), segunda opinião com Google Gemini + Pydantic (`src/gemini_advisor.py`), suíte de testes (`tests/`) e automação (`iniciar_projeto.bat`) |
+| **Ruda** | Dados, Treinamento YOLO & Auditoria MACVI | Curadoria e remapeamento de datasets (`training/prepare_dataset.py`), treino e avaliação YOLO11n em GPU T4 (`training/treino_yolo_calcadas_colab.ipynb`, `training/results/`) e calibração da camada MACVI (`src/macvi.py`) |
+| **Deivid Pacheco** | Front-end, Geoprocessamento & Persistência | Interface responsiva em Streamlit (`app.py`), extração EXIF e GeoJSON (`src/geo_utils.py`), mapas Folium (`src/map_builder.py`), banco SQLite (`src/database.py`) e material de apresentação (ODS 11) |
 
 ---
 
@@ -79,6 +77,16 @@ Fotografia da calçada (Upload ou Câmera)
 
 ---
 
+## 🏗️ Processo de Produção e Decisões Técnicas
+
+1. **Descoberta e Alinhamento (ODS 11 — Porto Alegre):** delimitação do escopo às **Metas 11.2 e 11.7** da ONU e padronização das ocorrências em **3 macroclasses** (`pavimento_danificado`, `desnivel` e `obstaculo`) para evitar fragmentação de amostras no primeiro ciclo de treino.
+2. **Preparação de Dados e Transfer Learning:** consolidação de anotações externas do *Sidewalk Damage* (Roboflow) via `training/prepare_dataset.py` e treinamento do modelo `yolo11n.pt` por **40 épocas** em GPU T4 no Google Colab (`models/best.pt`, `5,25 MB`, `mAP@50 ~39,6%`), mantendo modos *fallback* (`yolo_demo` e `opencv_fallback`) para resiliência offline.
+3. **Engenharia de Confiabilidade (MACVI + Human-in-the-Loop):** criação da camada `src/macvi.py` para auditar nitidez (Laplaciano), exposição, zona de incerteza (`0,25`–`0,65`), conflito inter-classe por `IoU` e estabilidade via espelhamento horizontal (*TTA*), desviando casos duvidosos para revisão humana antes de poluir o mapa.
+4. **Segunda Opinião Multimodal e Geoprocessamento:** integração com Google Gemini (`google-genai`, `store=False`) usando *Structured Output* (JSON Schema via Pydantic) para avaliação sob a ótica da NBR 9050 e redação automática do Protocolo 156, combinada à extração de GPS EXIF, SQLite com migração automática de schema, mapa Folium (*clusters* e *heatmap*) e exportação GeoJSON para QGIS.
+5. **Qualidade e Empacotamento para Demonstração:** validação contínua via `pytest` (13 testes automatizados cobrindo banco, detector, MACVI, GeoJSON e Gemini), inicialização simplificada pelo `iniciar_projeto.bat` e banco pré-populado em `data/occurrences.db` com 4 ocorrências demonstrativas de Porto Alegre.
+
+---
+
 ## 🏷️ Categorias Detectadas
 
 Inicialmente, o projeto padroniza todas as bases e detecções em **3 categorias**:
@@ -133,6 +141,7 @@ Quando qualquer alerta é acionado, a ocorrência recebe o status `revisao_human
 ```text
 projeto/
 ├── app.py                      # Aplicação principal Streamlit (4 abas + barra lateral)
+├── iniciar_projeto.bat         # Atalho Windows para criar .venv, instalar dependências e rodar o app
 ├── requirements.txt            # Dependências Python
 ├── pytest.ini                  # Configuração do Pytest
 ├── README.md                   # Documentação do projeto
@@ -149,14 +158,17 @@ projeto/
 │   ├── dataset.yaml            # Configuração de classes padrão para o YOLO
 │   ├── prepare_dataset.py      # Script para padronizar/remapear datasets Roboflow/YOLO nas 3 classes
 │   ├── train_yolo.py           # Treino e validação local do YOLO com exportação para models/best.pt
-│   └── treino_yolo_calcadas_colab.ipynb  # Notebook pronto para Google Colab (GPU T4 + matriz de confusão)
+│   ├── treino_yolo_calcadas_colab.ipynb  # Notebook pronto para Google Colab (GPU T4 + matriz de confusão)
+│   └── results/                # Métricas do treino (results.csv, results.png e matrizes de confusão)
 ├── tests/
 │   ├── test_database.py        # Testes do banco SQLite e fila de revisão
 │   ├── test_detector_and_geo.py# Testes do detector OpenCV, GeoJSON e mapa Folium
 │   ├── test_gemini_advisor.py  # Testes da camada Gemini (mock + migração SQLite)
 │   └── test_macvi.py           # Testes das regras e pontuação da camada MACVI
-├── models/                     # Local onde `models/best.pt` é salvo após o treinamento
+├── models/
+│   └── best.pt                 # Pesos treinados (YOLO11n, 40 épocas) carregados automaticamente
 └── data/
+    ├── occurrences.db          # Banco SQLite pré-populado com 4 exemplos demonstrativos de Porto Alegre
     └── uploads/                # Imagens originais e anotadas salvas localmente
 ```
 
@@ -188,6 +200,17 @@ $env:GEMINI_API_KEY = "SUA_CHAVE_DO_GOOGLE_AI_STUDIO"
 ---
 
 ## 🏋️ Treinamento do Modelo YOLO
+
+### Modelo Atual Incluído no Repositório (`models/best.pt`)
+
+O repositório já conta com o primeiro modelo treinado (`models/best.pt`, `5,25 MB`, baseado em `yolo11n.pt` por **40 épocas**), cujos resultados de validação em [`training/results/results.csv`](training/results/results.csv) alcançaram:
+
+- **mAP@50:** `~39,6%` (`0.39585`)
+- **Precisão:** `~53,5%` (`0.53543`)
+- **Recall:** `~36,7%` (`0.36713`)
+- **mAP@50-95:** `~17,7%` (`0.17733`)
+
+Gráficos e matrizes de confusão estão salvos em `training/results/` (`results.png`, `confusion_matrix.png`, `confusion_matrix_normalized.png`).
 
 ### Opção A — Google Colab com GPU T4 gratuita (Recomendado)
 
@@ -231,5 +254,6 @@ Assim que `models/best.pt` estiver presente, o aplicativo passará a utilizá-lo
 - [x] Integrar mapa interativo (Folium) centrado em Porto Alegre e persistência em SQLite + CSV/GeoJSON
 - [x] Integrar a camada experimental **MACVI** com fila de revisão humana
 - [x] Integrar segunda opinião multimodal e geração de protocolo 156 com **Google Gemini**
-- [ ] Preencher os nomes dos integrantes do grupo e publicar o repositório remoto no GitHub
-- [ ] Baixar e consolidar os datasets externos (Roboflow, Project Sidewalk e Zenodo) e treinar `models/best.pt`
+- [x] Preencher os nomes dos integrantes do grupo e publicar o repositório remoto no GitHub
+- [x] Treinar o modelo inicial YOLO11n (`models/best.pt`, 40 épocas) e consolidar métricas em `training/results/`
+- [ ] Expandir a base com imagens locais de Porto Alegre (incluindo piso tátil) e retreinar via *Active Learning* a partir da fila de revisão MACVI

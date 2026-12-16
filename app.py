@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import html
 import json
 import time
@@ -31,7 +32,6 @@ from src.detector import SidewalkDetector, annotate_image
 from src.gemini_advisor import (
     AVAILABLE_GEMINI_MODELS,
     DEFAULT_GEMINI_TIMEOUT_SECONDS,
-    GeminiConfigurationError,
     analyze_sidewalk_with_gemini,
     format_gemini_error,
     get_gemini_key_status,
@@ -51,7 +51,7 @@ st.set_page_config(
 
 
 def inject_custom_css() -> None:
-    """Injeta estilo técnico (dark slate + cyan accent) com container centralizado e sem emojis."""
+    """Injeta estilo técnico (dark slate + cyan accent) com container centralizado"""
     st.markdown(
         """
         <style>
@@ -889,13 +889,18 @@ def tab_analyze_photo(
         st.session_state["last_exif_hash"] = None
 
     if uploaded_bytes is not None:
-        img_hash = hash(uploaded_bytes)
+        img_hash = hashlib.sha256(uploaded_bytes).hexdigest()
         if st.session_state.get("last_exif_hash") != img_hash:
             exif_gps = extract_gps_from_image_bytes(uploaded_bytes)
             st.session_state["last_exif_hash"] = img_hash
             st.session_state["exif_detected"] = exif_gps is not None
+            st.session_state.pop("last_analysis", None)
             if exif_gps is not None:
                 st.session_state["picker_lat"], st.session_state["picker_lon"] = exif_gps
+    else:
+        st.session_state["last_exif_hash"] = None
+        st.session_state["exif_detected"] = False
+        st.session_state.pop("last_analysis", None)
 
     st.write("")
     col_loc, col_preview = st.columns([1.05, 1.35], gap="large")
