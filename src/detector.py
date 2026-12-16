@@ -20,7 +20,8 @@ import cv2
 import numpy as np
 
 from src.config import CATEGORIES, CATEGORY_ID_TO_KEY, CUSTOM_MODEL_PATH
-from src.macvi import Detection, compute_iou
+from src.macvi import compute_iou
+from src.models import Detection
 
 # Mapeamento de nomes de classes comuns em datasets públicos (Roboflow/Zenodo/COCO)
 # para as 3 categorias padronizadas do projeto.

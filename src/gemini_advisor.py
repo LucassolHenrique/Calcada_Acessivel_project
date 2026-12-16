@@ -11,7 +11,8 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from src.config import CATEGORIES
-from src.macvi import Detection, MacviReport
+from src.macvi import MacviReport
+from src.models import Detection
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 AVAILABLE_GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]

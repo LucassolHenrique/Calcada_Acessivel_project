@@ -1,0 +1,500 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+:root {
+    --bg-canvas: #0B1120;
+    --bg-surface: #111827;
+    --bg-elevated: #172033;
+    --border-subtle: rgba(148, 163, 184, 0.16);
+    --border-accent: rgba(56, 189, 248, 0.35);
+    --text-primary: #F1F5F9;
+    --text-secondary: #94A3B8;
+    --accent-cyan: #38BDF8;
+    --accent-emerald: #10B981;
+    --accent-amber: #F59E0B;
+    --accent-rose: #F43F5E;
+}
+
+html, body, [class*="css"] {
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    color: var(--text-primary);
+}
+
+code, pre, .mono {
+    font-family: 'JetBrains Mono', 'Fira Code', monospace !important;
+}
+
+/* Container principal centralizado com largura controlada */
+.main .block-container {
+    max-width: 1240px;
+    margin: 0 auto;
+    padding-top: 1.75rem;
+    padding-bottom: 3rem;
+    padding-left: 2rem;
+    padding-right: 2rem;
+}
+
+/* Cabeçalho técnico centralizado */
+.hero-header {
+    text-align: center;
+    padding: 1.5rem 1.75rem 1.35rem 1.75rem;
+    margin-bottom: 1.25rem;
+    background: linear-gradient(180deg, rgba(17, 24, 39, 0.92) 0%, rgba(15, 23, 42, 0.72) 100%);
+    border: 1px solid var(--border-subtle);
+    border-top: 2px solid var(--accent-cyan);
+    border-radius: 10px;
+}
+
+.hero-eyebrow {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent-cyan);
+    margin-bottom: 0.45rem;
+}
+
+.hero-title {
+    font-size: 1.85rem;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    color: var(--text-primary);
+    margin: 0 0 0.45rem 0;
+    line-height: 1.2;
+}
+
+.hero-subtitle {
+    font-size: 0.92rem;
+    color: var(--text-secondary);
+    max-width: 780px;
+    margin: 0 auto 1rem auto;
+    line-height: 1.5;
+}
+
+.status-strip {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.5rem;
+}
+
+.status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.25rem 0.65rem;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid var(--border-subtle);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    color: #CBD5E1;
+}
+
+.status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.dot-cyan { background: var(--accent-cyan); }
+.dot-emerald { background: var(--accent-emerald); }
+.dot-amber { background: var(--accent-amber); }
+.dot-slate { background: #64748B; }
+
+/* Abas centralizadas e distribuídas de forma simétrica */
+div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+    display: flex !important;
+    justify-content: center !important;
+    width: 100% !important;
+    gap: 0.5rem;
+    border-bottom: 1px solid var(--border-subtle);
+    padding-bottom: 0.25rem;
+    margin-bottom: 1.25rem;
+}
+
+div[data-testid="stTabs"] [data-baseweb="tab-list"] > div {
+    justify-content: center !important;
+}
+
+div[data-testid="stTabs"] button[data-baseweb="tab"] {
+    flex: 1 1 0;
+    justify-content: center !important;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px 6px 0 0;
+    padding: 0.6rem 1rem;
+    color: var(--text-secondary);
+    font-size: 0.86rem;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    transition: all 0.15s ease;
+}
+
+div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+    color: var(--text-primary);
+    background: rgba(56, 189, 248, 0.06);
+}
+
+div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+    color: var(--accent-cyan);
+    font-weight: 600;
+    background: rgba(56, 189, 248, 0.08);
+    border-color: var(--border-subtle);
+    border-bottom: 2px solid var(--accent-cyan);
+}
+
+/* Títulos de seção padronizados */
+.section-header {
+    margin: 0.25rem 0 0.85rem 0;
+    padding-bottom: 0.45rem;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.section-kicker {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent-cyan);
+    margin-bottom: 0.15rem;
+}
+
+.section-title {
+    font-size: 1.12rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin: 0;
+}
+
+.section-desc {
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    margin-top: 0.2rem;
+}
+
+/* Cards de taxonomia de classes */
+.cat-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+    height: 100%;
+}
+
+.cat-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 0.35rem;
+}
+
+.cat-card-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-weight: 600;
+    font-size: 0.9rem;
+    color: var(--text-primary);
+}
+
+.cat-code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.68rem;
+    color: var(--text-secondary);
+    background: rgba(148, 163, 184, 0.1);
+    padding: 0.12rem 0.42rem;
+    border-radius: 4px;
+}
+
+.cat-desc {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    line-height: 1.4;
+}
+
+/* Cards de métricas */
+div[data-testid="stMetric"] {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 0.85rem 1rem;
+}
+
+div[data-testid="stMetric"] label {
+    font-size: 0.7rem !important;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-secondary) !important;
+}
+
+div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 1.45rem !important;
+    color: var(--text-primary) !important;
+}
+
+/* Cartão do laudo Gemini */
+.gemini-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--accent-cyan);
+    border-radius: 8px;
+    padding: 1rem 1.15rem;
+    margin: 0.75rem 0;
+}
+
+.gemini-card-row {
+    margin-bottom: 0.55rem;
+    font-size: 0.87rem;
+    line-height: 1.5;
+    color: #CBD5E1;
+}
+
+.gemini-card-row strong {
+    color: var(--text-primary);
+}
+
+.risk-badge {
+    display: inline-block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 0.18rem 0.55rem;
+    border-radius: 4px;
+    border: 1px solid transparent;
+}
+
+.risk-baixo { background: rgba(16, 185, 129, 0.14); color: #34D399; border-color: rgba(16, 185, 129, 0.35); }
+.risk-moderado { background: rgba(245, 158, 11, 0.14); color: #FBBF24; border-color: rgba(245, 158, 11, 0.35); }
+.risk-alto { background: rgba(249, 115, 22, 0.16); color: #FB923C; border-color: rgba(249, 115, 22, 0.38); }
+.risk-critico { background: rgba(244, 63, 94, 0.16); color: #FB7185; border-color: rgba(244, 63, 94, 0.4); }
+
+/* Legenda de pinos do mapa */
+.legend-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.85rem;
+    padding: 0.6rem 0.9rem;
+    margin: 0.5rem 0 0.85rem 0;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+/* Sidebar técnica */
+section[data-testid="stSidebar"] {
+    background-color: #0D1424;
+    border-right: 1px solid var(--border-subtle);
+}
+
+.sidebar-brand {
+    padding: 0.5rem 0 0.85rem 0;
+    border-bottom: 1px solid var(--border-subtle);
+    margin-bottom: 0.85rem;
+}
+
+.sidebar-brand-code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.68rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent-cyan);
+}
+
+.sidebar-brand-title {
+    font-size: 1.02rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin-top: 0.15rem;
+}
+
+.sidebar-section-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.7rem;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent-cyan);
+    margin: 0.35rem 0 0.45rem 0;
+}
+
+/* Botões e inputs */
+.stButton > button, .stDownloadButton > button {
+    border-radius: 7px;
+    font-weight: 500;
+    font-size: 0.86rem;
+    border: 1px solid var(--border-subtle);
+}
+
+.stButton > button[kind="primary"] {
+    background: #0284C7;
+    border-color: #38BDF8;
+    color: #F8FAFC;
+}
+
+.stButton > button[kind="primary"]:hover {
+    background: #0369A1;
+    border-color: #7DD3FC;
+}
+
+div[data-testid="stExpander"] {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+}
+
+div[data-testid="stFileUploader"] {
+    background: var(--bg-surface);
+    border: 1px dashed rgba(56, 189, 248, 0.35);
+    border-radius: 8px;
+    padding: 0.5rem;
+}
+
+/* Iframes de mapa responsivos */
+iframe[title="streamlit_folium.st_folium"] {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
+}
+
+/* Oculta menu decorativo padrão mantendo header limpo */
+#MainMenu { visibility: hidden; }
+footer { visibility: hidden; }
+
+/* =========================================================
+   Responsividade Mobile & Tablet (<= 768px e <= 480px)
+   ========================================================= */
+@media (max-width: 768px) {
+    .main .block-container {
+        padding-top: 1rem !important;
+        padding-bottom: 2rem !important;
+        padding-left: 0.85rem !important;
+        padding-right: 0.85rem !important;
+        max-width: 100% !important;
+    }
+
+    .hero-header {
+        padding: 1.05rem 0.95rem 1rem 0.95rem;
+        margin-bottom: 1rem;
+    }
+
+    .hero-eyebrow {
+        font-size: 0.64rem;
+        letter-spacing: 0.1em;
+    }
+
+    .hero-title {
+        font-size: 1.32rem;
+        line-height: 1.25;
+    }
+
+    .hero-subtitle {
+        font-size: 0.82rem;
+        margin-bottom: 0.75rem;
+    }
+
+    .status-strip {
+        gap: 0.35rem;
+    }
+
+    .status-pill {
+        font-size: 0.66rem;
+        padding: 0.2rem 0.5rem;
+    }
+
+    /* Grade 2x2 limpa para as 4 abas em telas pequenas */
+    div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+        flex-wrap: wrap !important;
+        gap: 0.35rem !important;
+        border-bottom: none !important;
+        margin-bottom: 0.9rem !important;
+    }
+
+    div[data-testid="stTabs"] button[data-baseweb="tab"] {
+        flex: 1 1 46% !important;
+        min-width: 130px;
+        min-height: 42px;
+        padding: 0.5rem 0.65rem !important;
+        font-size: 0.8rem !important;
+        border-radius: 6px !important;
+        border: 1px solid var(--border-subtle) !important;
+        background: var(--bg-surface) !important;
+    }
+
+    div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+        border-color: var(--accent-cyan) !important;
+        border-bottom: 2px solid var(--accent-cyan) !important;
+        background: rgba(56, 189, 248, 0.12) !important;
+    }
+
+    /* Esconde a barra deslizante nativa do baseweb no modo 2x2 */
+    div[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+        display: none !important;
+    }
+
+    /* Cards, métricas e botões confortáveis para toque (44px) */
+    .cat-card {
+        padding: 0.75rem 0.85rem;
+        margin-bottom: 0.35rem;
+    }
+
+    div[data-testid="stMetric"] {
+        padding: 0.7rem 0.8rem;
+    }
+
+    div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+        font-size: 1.25rem !important;
+    }
+
+    .stButton > button, .stDownloadButton > button {
+        min-height: 44px !important;
+        font-size: 0.88rem !important;
+    }
+
+    .legend-strip {
+        gap: 0.5rem 0.75rem;
+        padding: 0.55rem 0.7rem;
+        font-size: 0.74rem;
+    }
+
+    /* Evita que o mapa ocupe a tela inteira no celular e trave o scroll */
+    iframe[title="streamlit_folium.st_folium"] {
+        max-height: 320px !important;
+    }
+
+    .section-title {
+        font-size: 1.02rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .main .block-container {
+        padding-left: 0.6rem !important;
+        padding-right: 0.6rem !important;
+    }
+
+    .hero-title {
+        font-size: 1.18rem;
+    }
+
+    div[data-testid="stTabs"] button[data-baseweb="tab"] {
+        flex: 1 1 45% !important;
+        font-size: 0.76rem !important;
+        padding: 0.45rem 0.4rem !important;
+    }
+}
