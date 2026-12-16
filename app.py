@@ -1,10 +1,12 @@
-"""Aplicação Streamlit — Detecção de Problemas em Calçadas (ODS 11 + MACVI)."""
+"""Aplicação Streamlit — Monitoramento de Acessibilidade Urbana (ODS 11 + MACVI)."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import html
 import json
+import time
 import uuid
-from pathlib import Path
 from typing import Any
 
 import cv2
@@ -28,8 +30,11 @@ from src.database import OccurrenceDatabase
 from src.detector import SidewalkDetector, annotate_image
 from src.gemini_advisor import (
     AVAILABLE_GEMINI_MODELS,
+    DEFAULT_GEMINI_TIMEOUT_SECONDS,
     GeminiConfigurationError,
     analyze_sidewalk_with_gemini,
+    format_gemini_error,
+    get_gemini_key_status,
     has_env_api_key,
 )
 from src.geo_utils import extract_gps_from_image_bytes, occurrences_to_geojson
@@ -39,11 +44,521 @@ from src.map_builder import build_location_picker_map, build_occurrences_map
 ensure_directories()
 
 st.set_page_config(
-    page_title="Acessibilidade Urbana — Detecção em Calçadas",
-    page_icon="♿",
+    page_title="Acessibilidade Urbana — Pipeline de Visão Computacional",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",
 )
+
+
+def inject_custom_css() -> None:
+    """Injeta estilo técnico (dark slate + cyan accent) com container centralizado e sem emojis."""
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+
+        :root {
+            --bg-canvas: #0B1120;
+            --bg-surface: #111827;
+            --bg-elevated: #172033;
+            --border-subtle: rgba(148, 163, 184, 0.16);
+            --border-accent: rgba(56, 189, 248, 0.35);
+            --text-primary: #F1F5F9;
+            --text-secondary: #94A3B8;
+            --accent-cyan: #38BDF8;
+            --accent-emerald: #10B981;
+            --accent-amber: #F59E0B;
+            --accent-rose: #F43F5E;
+        }
+
+        html, body, [class*="css"] {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            color: var(--text-primary);
+        }
+
+        code, pre, .mono {
+            font-family: 'JetBrains Mono', 'Fira Code', monospace !important;
+        }
+
+        /* Container principal centralizado com largura controlada */
+        .main .block-container {
+            max-width: 1240px;
+            margin: 0 auto;
+            padding-top: 1.75rem;
+            padding-bottom: 3rem;
+            padding-left: 2rem;
+            padding-right: 2rem;
+        }
+
+        /* Cabeçalho técnico centralizado */
+        .hero-header {
+            text-align: center;
+            padding: 1.5rem 1.75rem 1.35rem 1.75rem;
+            margin-bottom: 1.25rem;
+            background: linear-gradient(180deg, rgba(17, 24, 39, 0.92) 0%, rgba(15, 23, 42, 0.72) 100%);
+            border: 1px solid var(--border-subtle);
+            border-top: 2px solid var(--accent-cyan);
+            border-radius: 10px;
+        }
+
+        .hero-eyebrow {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            font-weight: 600;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: var(--accent-cyan);
+            margin-bottom: 0.45rem;
+        }
+
+        .hero-title {
+            font-size: 1.85rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+            color: var(--text-primary);
+            margin: 0 0 0.45rem 0;
+            line-height: 1.2;
+        }
+
+        .hero-subtitle {
+            font-size: 0.92rem;
+            color: var(--text-secondary);
+            max-width: 780px;
+            margin: 0 auto 1rem auto;
+            line-height: 1.5;
+        }
+
+        .status-strip {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 0.5rem;
+        }
+
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+            padding: 0.25rem 0.65rem;
+            border-radius: 6px;
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid var(--border-subtle);
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            color: #CBD5E1;
+        }
+
+        .status-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+
+        .dot-cyan { background: var(--accent-cyan); }
+        .dot-emerald { background: var(--accent-emerald); }
+        .dot-amber { background: var(--accent-amber); }
+        .dot-slate { background: #64748B; }
+
+        /* Abas centralizadas e distribuídas de forma simétrica */
+        div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+            display: flex !important;
+            justify-content: center !important;
+            width: 100% !important;
+            gap: 0.5rem;
+            border-bottom: 1px solid var(--border-subtle);
+            padding-bottom: 0.25rem;
+            margin-bottom: 1.25rem;
+        }
+
+        div[data-testid="stTabs"] [data-baseweb="tab-list"] > div {
+            justify-content: center !important;
+        }
+
+        div[data-testid="stTabs"] button[data-baseweb="tab"] {
+            flex: 1 1 0;
+            justify-content: center !important;
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 6px 6px 0 0;
+            padding: 0.6rem 1rem;
+            color: var(--text-secondary);
+            font-size: 0.86rem;
+            font-weight: 500;
+            letter-spacing: 0.01em;
+            transition: all 0.15s ease;
+        }
+
+        div[data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+            color: var(--text-primary);
+            background: rgba(56, 189, 248, 0.06);
+        }
+
+        div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+            color: var(--accent-cyan);
+            font-weight: 600;
+            background: rgba(56, 189, 248, 0.08);
+            border-color: var(--border-subtle);
+            border-bottom: 2px solid var(--accent-cyan);
+        }
+
+        /* Títulos de seção padronizados */
+        .section-header {
+            margin: 0.25rem 0 0.85rem 0;
+            padding-bottom: 0.45rem;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .section-kicker {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.68rem;
+            font-weight: 600;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            color: var(--accent-cyan);
+            margin-bottom: 0.15rem;
+        }
+
+        .section-title {
+            font-size: 1.12rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            margin: 0;
+        }
+
+        .section-desc {
+            font-size: 0.84rem;
+            color: var(--text-secondary);
+            margin-top: 0.2rem;
+        }
+
+        /* Cards de taxonomia de classes */
+        .cat-card {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+            padding: 0.85rem 1rem;
+            height: 100%;
+        }
+
+        .cat-card-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 0.35rem;
+        }
+
+        .cat-card-title {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.45rem;
+            font-weight: 600;
+            font-size: 0.9rem;
+            color: var(--text-primary);
+        }
+
+        .cat-code {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.68rem;
+            color: var(--text-secondary);
+            background: rgba(148, 163, 184, 0.1);
+            padding: 0.12rem 0.42rem;
+            border-radius: 4px;
+        }
+
+        .cat-desc {
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            line-height: 1.4;
+        }
+
+        /* Cards de métricas */
+        div[data-testid="stMetric"] {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+            padding: 0.85rem 1rem;
+        }
+
+        div[data-testid="stMetric"] label {
+            font-size: 0.7rem !important;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--text-secondary) !important;
+        }
+
+        div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 1.45rem !important;
+            color: var(--text-primary) !important;
+        }
+
+        /* Cartão do laudo Gemini */
+        .gemini-card {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-left: 3px solid var(--accent-cyan);
+            border-radius: 8px;
+            padding: 1rem 1.15rem;
+            margin: 0.75rem 0;
+        }
+
+        .gemini-card-row {
+            margin-bottom: 0.55rem;
+            font-size: 0.87rem;
+            line-height: 1.5;
+            color: #CBD5E1;
+        }
+
+        .gemini-card-row strong {
+            color: var(--text-primary);
+        }
+
+        .risk-badge {
+            display: inline-block;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.72rem;
+            font-weight: 600;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            padding: 0.18rem 0.55rem;
+            border-radius: 4px;
+            border: 1px solid transparent;
+        }
+
+        .risk-baixo { background: rgba(16, 185, 129, 0.14); color: #34D399; border-color: rgba(16, 185, 129, 0.35); }
+        .risk-moderado { background: rgba(245, 158, 11, 0.14); color: #FBBF24; border-color: rgba(245, 158, 11, 0.35); }
+        .risk-alto { background: rgba(249, 115, 22, 0.16); color: #FB923C; border-color: rgba(249, 115, 22, 0.38); }
+        .risk-critico { background: rgba(244, 63, 94, 0.16); color: #FB7185; border-color: rgba(244, 63, 94, 0.4); }
+
+        /* Legenda de pinos do mapa */
+        .legend-strip {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.85rem;
+            padding: 0.6rem 0.9rem;
+            margin: 0.5rem 0 0.85rem 0;
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+        }
+
+        .legend-item {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.4rem;
+        }
+
+        /* Sidebar técnica */
+        section[data-testid="stSidebar"] {
+            background-color: #0D1424;
+            border-right: 1px solid var(--border-subtle);
+        }
+
+        .sidebar-brand {
+            padding: 0.5rem 0 0.85rem 0;
+            border-bottom: 1px solid var(--border-subtle);
+            margin-bottom: 0.85rem;
+        }
+
+        .sidebar-brand-code {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.68rem;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: var(--accent-cyan);
+        }
+
+        .sidebar-brand-title {
+            font-size: 1.02rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-top: 0.15rem;
+        }
+
+        .sidebar-section-label {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.7rem;
+            font-weight: 600;
+            letter-spacing: 0.1em;
+            text-transform: uppercase;
+            color: var(--accent-cyan);
+            margin: 0.35rem 0 0.45rem 0;
+        }
+
+        /* Botões e inputs */
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 7px;
+            font-weight: 500;
+            font-size: 0.86rem;
+            border: 1px solid var(--border-subtle);
+        }
+
+        .stButton > button[kind="primary"] {
+            background: #0284C7;
+            border-color: #38BDF8;
+            color: #F8FAFC;
+        }
+
+        .stButton > button[kind="primary"]:hover {
+            background: #0369A1;
+            border-color: #7DD3FC;
+        }
+
+        div[data-testid="stExpander"] {
+            background: var(--bg-surface);
+            border: 1px solid var(--border-subtle);
+            border-radius: 8px;
+        }
+
+        div[data-testid="stFileUploader"] {
+            background: var(--bg-surface);
+            border: 1px dashed rgba(56, 189, 248, 0.35);
+            border-radius: 8px;
+            padding: 0.5rem;
+        }
+
+        /* Iframes de mapa responsivos */
+        iframe[title="streamlit_folium.st_folium"] {
+            width: 100% !important;
+            max-width: 100% !important;
+            border-radius: 8px;
+            border: 1px solid var(--border-subtle);
+        }
+
+        /* Oculta menu decorativo padrão mantendo header limpo */
+        #MainMenu { visibility: hidden; }
+        footer { visibility: hidden; }
+
+        /* =========================================================
+           Responsividade Mobile & Tablet (<= 768px e <= 480px)
+           ========================================================= */
+        @media (max-width: 768px) {
+            .main .block-container {
+                padding-top: 1rem !important;
+                padding-bottom: 2rem !important;
+                padding-left: 0.85rem !important;
+                padding-right: 0.85rem !important;
+                max-width: 100% !important;
+            }
+
+            .hero-header {
+                padding: 1.05rem 0.95rem 1rem 0.95rem;
+                margin-bottom: 1rem;
+            }
+
+            .hero-eyebrow {
+                font-size: 0.64rem;
+                letter-spacing: 0.1em;
+            }
+
+            .hero-title {
+                font-size: 1.32rem;
+                line-height: 1.25;
+            }
+
+            .hero-subtitle {
+                font-size: 0.82rem;
+                margin-bottom: 0.75rem;
+            }
+
+            .status-strip {
+                gap: 0.35rem;
+            }
+
+            .status-pill {
+                font-size: 0.66rem;
+                padding: 0.2rem 0.5rem;
+            }
+
+            /* Grade 2x2 limpa para as 4 abas em telas pequenas */
+            div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+                flex-wrap: wrap !important;
+                gap: 0.35rem !important;
+                border-bottom: none !important;
+                margin-bottom: 0.9rem !important;
+            }
+
+            div[data-testid="stTabs"] button[data-baseweb="tab"] {
+                flex: 1 1 46% !important;
+                min-width: 130px;
+                min-height: 42px;
+                padding: 0.5rem 0.65rem !important;
+                font-size: 0.8rem !important;
+                border-radius: 6px !important;
+                border: 1px solid var(--border-subtle) !important;
+                background: var(--bg-surface) !important;
+            }
+
+            div[data-testid="stTabs"] button[data-baseweb="tab"][aria-selected="true"] {
+                border-color: var(--accent-cyan) !important;
+                border-bottom: 2px solid var(--accent-cyan) !important;
+                background: rgba(56, 189, 248, 0.12) !important;
+            }
+
+            /* Esconde a barra deslizante nativa do baseweb no modo 2x2 */
+            div[data-testid="stTabs"] [data-baseweb="tab-highlight"] {
+                display: none !important;
+            }
+
+            /* Cards, métricas e botões confortáveis para toque (44px) */
+            .cat-card {
+                padding: 0.75rem 0.85rem;
+                margin-bottom: 0.35rem;
+            }
+
+            div[data-testid="stMetric"] {
+                padding: 0.7rem 0.8rem;
+            }
+
+            div[data-testid="stMetric"] [data-testid="stMetricValue"] {
+                font-size: 1.25rem !important;
+            }
+
+            .stButton > button, .stDownloadButton > button {
+                min-height: 44px !important;
+                font-size: 0.88rem !important;
+            }
+
+            .legend-strip {
+                gap: 0.5rem 0.75rem;
+                padding: 0.55rem 0.7rem;
+                font-size: 0.74rem;
+            }
+
+            /* Evita que o mapa ocupe a tela inteira no celular e trave o scroll */
+            iframe[title="streamlit_folium.st_folium"] {
+                max-height: 320px !important;
+            }
+
+            .section-title {
+                font-size: 1.02rem;
+            }
+        }
+
+        @media (max-width: 480px) {
+            .main .block-container {
+                padding-left: 0.6rem !important;
+                padding-right: 0.6rem !important;
+            }
+
+            .hero-title {
+                font-size: 1.18rem;
+            }
+
+            div[data-testid="stTabs"] button[data-baseweb="tab"] {
+                flex: 1 1 45% !important;
+                font-size: 0.76rem !important;
+                padding: 0.45rem 0.4rem !important;
+            }
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 @st.cache_resource
@@ -76,15 +591,70 @@ def save_image_pair(
     return orig_name, ann_name
 
 
+def render_section_header(kicker: str, title: str, description: str | None = None) -> None:
+    desc_html = f'<div class="section-desc">{html.escape(description)}</div>' if description else ""
+    st.markdown(
+        f"""
+        <div class="section-header">
+            <div class="section-kicker">{html.escape(kicker)}</div>
+            <div class="section-title">{html.escape(title)}</div>
+            {desc_html}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_hero_header(
+    *,
+    has_custom_model: bool,
+    selected_mode: str,
+    gemini_ready: bool,
+    total_occurrences: int,
+    pending_review: int,
+) -> None:
+    engine_label = "YOLO CUSTOM (best.pt)" if has_custom_model and selected_mode in ("auto", "custom_yolo") else f"MOTOR: {selected_mode.upper()}"
+    engine_dot = "dot-emerald" if has_custom_model else "dot-amber"
+    gemini_label = "GEMINI: ATIVO" if gemini_ready else "GEMINI: OPCIONAL"
+    gemini_dot = "dot-cyan" if gemini_ready else "dot-slate"
+    queue_dot = "dot-amber" if pending_review > 0 else "dot-emerald"
+
+    st.markdown(
+        f"""
+        <div class="hero-header">
+            <div class="hero-eyebrow">ODS 11 // VISÃO COMPUTACIONAL &amp; GEOPROCESSAMENTO URBANO</div>
+            <h1 class="hero-title">Monitoramento de Acessibilidade em Calçadas</h1>
+            <p class="hero-subtitle">
+                Pipeline de detecção de barreiras urbanas com YOLO e OpenCV, auditoria de confiabilidade MACVI,
+                segunda opinião multimodal via Google Gemini e persistência georreferenciada em SQLite / GeoJSON.
+            </p>
+            <div class="status-strip">
+                <span class="status-pill"><span class="status-dot {engine_dot}"></span>{html.escape(engine_label)}</span>
+                <span class="status-pill"><span class="status-dot dot-cyan"></span>MACVI: MONITORAMENTO ATIVO</span>
+                <span class="status-pill"><span class="status-dot {gemini_dot}"></span>{gemini_label}</span>
+                <span class="status-pill"><span class="status-dot dot-slate"></span>REGISTROS: {total_occurrences}</span>
+                <span class="status-pill"><span class="status-dot {queue_dot}"></span>FILA REVISÃO: {pending_review}</span>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_category_legend() -> None:
-    cols = st.columns(len(CATEGORIES))
+    cols = st.columns(len(CATEGORIES), gap="medium")
     for col, spec in zip(cols, CATEGORIES.values()):
         col.markdown(
             f"""
-            <div style="border-left: 5px solid {spec.color_hex}; padding: 6px 10px;
-                        background: rgba(128,128,128,0.08); border-radius: 4px;">
-                <strong>{spec.label}</strong><br/>
-                <span style="font-size: 0.85em; opacity: 0.85;">{spec.description}</span>
+            <div class="cat-card" style="border-top: 2px solid {spec.color_hex};">
+                <div class="cat-card-top">
+                    <span class="cat-card-title">
+                        <span class="status-dot" style="background: {spec.color_hex};"></span>
+                        {html.escape(spec.label)}
+                    </span>
+                    <span class="cat-code">CLS-0{spec.id}</span>
+                </div>
+                <div class="cat-desc">{html.escape(spec.description)}</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -93,7 +663,7 @@ def render_category_legend() -> None:
 
 def render_macvi_alerts(alerts: list[dict[str, Any]]) -> None:
     if not alerts:
-        st.success("Nenhum alerta de incerteza ou inconsistência identificado pela MACVI.")
+        st.success("Nenhum alerta de incerteza ou inconsistência identificado pela camada MACVI.")
         return
 
     for alert in alerts:
@@ -111,15 +681,24 @@ def render_macvi_alerts(alerts: list[dict[str, Any]]) -> None:
 
 
 def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
-    st.sidebar.title("Configurações")
+    st.sidebar.markdown(
+        """
+        <div class="sidebar-brand">
+            <div class="sidebar-brand-code">PAINEL DE CONTROLE // V1.0</div>
+            <div class="sidebar-brand-title">Parâmetros do Pipeline</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
     has_custom = CUSTOM_MODEL_PATH.exists()
+    st.sidebar.markdown('<div class="sidebar-section-label">Motor de Inferência</div>', unsafe_allow_html=True)
 
     if has_custom:
-        st.sidebar.success(f"Modelo customizado encontrado: `{CUSTOM_MODEL_PATH.name}`")
+        st.sidebar.success(f"Pesos customizados carregados: `{CUSTOM_MODEL_PATH.name}`")
     else:
         st.sidebar.info(
-            "Nenhum modelo treinado em `models/best.pt`. "
-            "Usando modo protótipo até você treinar o YOLO."
+            "Pesos `models/best.pt` não encontrados. Operando em modo protótipo (YOLO base + OpenCV)."
         )
 
     mode_options = {
@@ -131,14 +710,14 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
         mode_options["Modelo YOLO customizado (models/best.pt)"] = "custom_yolo"
 
     selected_label = st.sidebar.selectbox(
-        "Motor de Detecção",
+        "Modo de execução",
         options=list(mode_options.keys()),
         index=0,
     )
     selected_mode = mode_options[selected_label]
 
     st.sidebar.divider()
-    st.sidebar.subheader("Camada MACVI (Experimental)")
+    st.sidebar.markdown('<div class="sidebar-section-label">Camada MACVI (Auditoria)</div>', unsafe_allow_html=True)
 
     min_conf = st.sidebar.slider(
         "Confiança mínima de detecção",
@@ -146,7 +725,7 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
         max_value=0.80,
         value=0.25,
         step=0.05,
-        help="Detecções abaixo deste valor são descartadas.",
+        help="Detecções abaixo deste limiar são descartadas.",
     )
     high_conf = st.sidebar.slider(
         "Limiar de aprovação automática",
@@ -157,7 +736,7 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
         help="Detecções entre a confiança mínima e este valor entram na zona de incerteza MACVI.",
     )
     iou_conflict = st.sidebar.slider(
-        "IoU para conflito entre classes",
+        "IoU para conflito inter-classe",
         min_value=0.25,
         max_value=0.85,
         value=0.50,
@@ -172,9 +751,9 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
         step=5.0,
     )
     enable_tta = st.sidebar.checkbox(
-        "Verificar consistência sob espelhamento (TTA)",
+        "Consistência sob espelhamento (TTA)",
         value=True,
-        help="Reexecuta a inferência na imagem espelhada horizontalmente para detectar instabilidade do modelo.",
+        help="Reexecuta a inferência na imagem espelhada horizontalmente para detectar instabilidade.",
     )
 
     macvi_cfg = MacviConfig(
@@ -186,43 +765,44 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
     )
 
     st.sidebar.divider()
-    st.sidebar.subheader("Segunda IA — Google Gemini")
+    st.sidebar.markdown('<div class="sidebar-section-label">Segunda IA // Google Gemini</div>', unsafe_allow_html=True)
 
     api_key_input = st.sidebar.text_input(
         "GEMINI_API_KEY (opcional)",
         type="password",
-        placeholder="Cole sua chave do Google AI Studio ou use variável de ambiente",
+        placeholder="Informe sua chave ou use variável de ambiente",
     )
     cleaned_key = api_key_input.strip()
-    if cleaned_key:
-        st.sidebar.caption("Chave Gemini informada nesta sessão.")
-    elif has_env_api_key():
-        st.sidebar.caption("Chave Gemini detectada via variável de ambiente `GEMINI_API_KEY`.")
+    key_status = get_gemini_key_status(cleaned_key)
+    if key_status["configured"]:
+        st.sidebar.success(key_status["message"])
+        if key_status["format_warning"]:
+            st.sidebar.warning(key_status["format_warning"])
     else:
-        st.sidebar.caption(
-            "Sem chave configurada: o detector local (YOLO + OpenCV + MACVI) segue funcionando normalmente."
-        )
+        st.sidebar.warning(key_status["message"])
 
     gemini_model = st.sidebar.selectbox(
-        "Modelo Gemini",
+        "Modelo multimodal",
         options=AVAILABLE_GEMINI_MODELS,
         index=0,
     )
     auto_run_gemini = st.sidebar.checkbox(
-        "Executar segunda opinião Gemini automaticamente",
+        "Consultar Gemini automaticamente",
         value=False,
-        help="Quando ativo e com chave configurada, consulta o Gemini logo após a análise local.",
+        disabled=not key_status["configured"],
+        help="Quando ativo e com chave configurada, solicita laudo técnico logo após a análise local.",
     )
     gemini_cfg: dict[str, Any] = {
         "api_key": cleaned_key,
         "model": gemini_model,
-        "auto_run": auto_run_gemini,
+        "auto_run": auto_run_gemini and key_status["configured"],
+        "key_status": key_status,
     }
 
     st.sidebar.divider()
     st.sidebar.caption(
-        "ODS 11 — Cidades e Comunidades Sustentáveis.\n"
-        "Stack: Python • YOLO • OpenCV • Gemini • Streamlit • SQLite • Folium • MACVI"
+        "ODS 11 — Metas 11.2 e 11.7\n\n"
+        "Stack: Python | Ultralytics YOLO | OpenCV | Google Gemini | Streamlit | SQLite | Folium | MACVI"
     )
     return selected_mode, macvi_cfg, gemini_cfg
 
@@ -230,23 +810,42 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
 def render_gemini_report_card(report: dict[str, Any]) -> None:
     """Exibe o laudo multimodal estruturado do Google Gemini e o protocolo 156."""
     risk = str(report.get("nivel_risco", "moderado")).lower()
-    risk_labels = {
-        "baixo": "🟢 Baixo",
-        "moderado": "🟡 Moderado",
-        "alto": "🟠 Alto",
-        "critico": "🔴 Crítico",
-    }
-    st.markdown(f"**Nível de risco:** {risk_labels.get(risk, risk.upper())}")
-    st.markdown(f"**Resumo executivo:** {report.get('resumo_executivo', '')}")
+    risk_class = risk if risk in {"baixo", "moderado", "alto", "critico"} else "moderado"
+    risk_text = {
+        "baixo": "BAIXO",
+        "moderado": "MODERADO",
+        "alto": "ALTO",
+        "critico": "CRÍTICO",
+    }.get(risk_class, risk.upper())
 
     grupos = report.get("grupos_mais_afetados") or []
-    if grupos:
-        st.markdown(f"**Grupos mais afetados:** {', '.join(str(g) for g in grupos)}")
+    grupos_str = ", ".join(str(g) for g in grupos) if grupos else "Pedestres em geral"
 
-    st.markdown(f"**Validação MACVI / YOLO:** {report.get('validacao_macvi', '')}")
-    st.markdown(f"**Ação recomendada:** {report.get('acao_recomendada', '')}")
-    st.markdown("**Texto pronto para protocolo 156 (Prefeitura):**")
-    st.code(report.get("texto_protocolo_prefeitura", ""), language=None)
+    st.markdown(
+        f"""
+        <div class="gemini-card">
+            <div class="gemini-card-row">
+                <strong>Nível de risco:</strong>&nbsp;
+                <span class="risk-badge risk-{risk_class}">{html.escape(risk_text)}</span>
+            </div>
+            <div class="gemini-card-row">
+                <strong>Resumo executivo:</strong> {html.escape(str(report.get("resumo_executivo", "")))}
+            </div>
+            <div class="gemini-card-row">
+                <strong>Grupos mais afetados:</strong> {html.escape(grupos_str)}
+            </div>
+            <div class="gemini-card-row">
+                <strong>Validação MACVI / YOLO:</strong> {html.escape(str(report.get("validacao_macvi", "")))}
+            </div>
+            <div class="gemini-card-row" style="margin-bottom: 0;">
+                <strong>Ação recomendada:</strong> {html.escape(str(report.get("acao_recomendada", "")))}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown("**Texto estruturado para Protocolo 156 (Prefeitura):**")
+    st.code(report.get("texto_protocolo_prefeitura", ""), language=None, wrap_lines=True)
 
 
 def tab_analyze_photo(
@@ -255,28 +854,33 @@ def tab_analyze_photo(
     macvi_cfg: MacviConfig,
     gemini_cfg: dict[str, Any],
 ) -> None:
-    st.subheader("Enviar fotografia da calçada para análise")
+    render_section_header(
+        "ETAPA 01 // TAXONOMIA & INGESTÃO",
+        "Análise de Fotografia de Calçada",
+        "Padronização em 3 classes de acessibilidade urbana com extração automática de GPS EXIF e auditoria MACVI.",
+    )
     render_category_legend()
     st.write("")
 
-    source_choice = st.radio(
-        "Origem da imagem",
-        options=["Enviar arquivo (JPG/PNG)", "Capturar pela câmera"],
-        horizontal=True,
-    )
-
-    uploaded_bytes: bytes | None = None
-    if source_choice == "Enviar arquivo (JPG/PNG)":
-        uploaded = st.file_uploader(
-            "Selecione uma foto de calçada",
-            type=["jpg", "jpeg", "png", "webp"],
+    with st.container(border=True):
+        source_choice = st.radio(
+            "Fonte da imagem",
+            options=["Upload de arquivo (JPG / PNG / WEBP)", "Captura direta pela câmera"],
+            horizontal=True,
         )
-        if uploaded is not None:
-            uploaded_bytes = uploaded.getvalue()
-    else:
-        camera_img = st.camera_input("Fotografar calçada")
-        if camera_img is not None:
-            uploaded_bytes = camera_img.getvalue()
+
+        uploaded_bytes: bytes | None = None
+        if source_choice.startswith("Upload"):
+            uploaded = st.file_uploader(
+                "Selecione a fotografia da calçada",
+                type=["jpg", "jpeg", "png", "webp"],
+            )
+            if uploaded is not None:
+                uploaded_bytes = uploaded.getvalue()
+        else:
+            camera_img = st.camera_input("Capturar imagem pela câmera")
+            if camera_img is not None:
+                uploaded_bytes = camera_img.getvalue()
 
     # Inicializa coordenadas selecionadas na sessão
     if "picker_lat" not in st.session_state:
@@ -293,14 +897,17 @@ def tab_analyze_photo(
             if exif_gps is not None:
                 st.session_state["picker_lat"], st.session_state["picker_lon"] = exif_gps
 
+    st.write("")
     col_loc, col_preview = st.columns([1.05, 1.35], gap="large")
 
     with col_loc:
-        st.markdown("#### 1. Localização da ocorrência")
+        render_section_header(
+            "GEORREFERENCIAMENTO",
+            "1. Localização da Ocorrência",
+            "Clique no mapa para ajustar o ponto ou informe as coordenadas manualmente.",
+        )
         if st.session_state.get("exif_detected"):
-            st.success("Coordenadas GPS extraídas automaticamente dos metadados EXIF da foto!")
-        else:
-            st.caption("Clique no mapa abaixo ou informe latitude/longitude manualmente.")
+            st.success("Coordenadas GPS extraídas automaticamente dos metadados EXIF da imagem.")
 
         c_lat, c_lon = st.columns(2)
         lat_val = c_lat.number_input(
@@ -328,7 +935,7 @@ def tab_analyze_photo(
         picker_map = build_location_picker_map(lat_val, lon_val)
         picker_state = st_folium(
             picker_map,
-            height=290,
+            height=300,
             width=None,
             key="location_picker_map",
             returned_objects=["last_clicked"],
@@ -343,18 +950,22 @@ def tab_analyze_photo(
                 st.rerun()
 
     with col_preview:
-        st.markdown("#### 2. Detecção YOLO + Monitoramento MACVI")
+        render_section_header(
+            "INFERÊNCIA & AUDITORIA",
+            "2. Detecção YOLO + Monitoramento MACVI",
+            "Executa detecção de objetos, métricas de nitidez/brilho, validação TTA e pontuação de confiabilidade.",
+        )
         if uploaded_bytes is None:
-            st.info("Envie ou capture uma fotografia para executar a detecção.")
+            st.info("Envie ou capture uma fotografia na seção acima para iniciar o pipeline de inferência.")
             return
 
         image_bgr = decode_uploaded_image(uploaded_bytes)
         if image_bgr is None:
-            st.error("Não foi possível decodificar a imagem enviada.")
+            st.error("Não foi possível decodificar o arquivo de imagem enviado.")
             return
 
-        if st.button("Analisar calçada", type="primary", use_container_width=True):
-            with st.spinner("Executando detecção e auditoria MACVI..."):
+        if st.button("Executar análise de acessibilidade", type="primary", use_container_width=True):
+            with st.spinner("Executando inferência e auditoria MACVI..."):
                 detector = get_detector(mode, CUSTOM_MODEL_PATH.exists())
                 outcome = detector.detect(
                     image_bgr,
@@ -372,25 +983,33 @@ def tab_analyze_photo(
                 annotated_bgr = annotate_image(image_bgr, outcome.detections)
                 gemini_report_dict: dict[str, Any] | None = None
                 gemini_error_msg: str | None = None
+                gemini_meta: dict[str, Any] | None = None
 
-                if gemini_cfg["auto_run"] and (gemini_cfg["api_key"] or has_env_api_key()):
-                    with st.spinner("Consultando segunda opinião multimodal no Google Gemini..."):
-                        try:
-                            g_res = analyze_sidewalk_with_gemini(
-                                image_bgr=image_bgr,
-                                detections=outcome.detections,
-                                macvi_report=macvi_report,
-                                address_note=address_note,
-                                latitude=st.session_state["picker_lat"],
-                                longitude=st.session_state["picker_lon"],
-                                api_key=gemini_cfg["api_key"] or None,
-                                model=gemini_cfg["model"],
-                            )
-                            gemini_report_dict = g_res.model_dump()
-                        except GeminiConfigurationError as exc:
-                            gemini_error_msg = str(exc)
-                        except Exception as exc:
-                            gemini_error_msg = f"Não foi possível consultar o Gemini agora: {exc}"
+                if gemini_cfg["auto_run"]:
+                    if not gemini_cfg["key_status"]["configured"]:
+                        gemini_error_msg = gemini_cfg["key_status"]["message"]
+                    else:
+                        t0 = time.perf_counter()
+                        with st.spinner("Consultando segunda opinião multimodal no Google Gemini..."):
+                            try:
+                                g_res = analyze_sidewalk_with_gemini(
+                                    image_bgr=image_bgr,
+                                    detections=outcome.detections,
+                                    macvi_report=macvi_report,
+                                    address_note=address_note,
+                                    latitude=st.session_state["picker_lat"],
+                                    longitude=st.session_state["picker_lon"],
+                                    api_key=gemini_cfg["api_key"] or None,
+                                    model=gemini_cfg["model"],
+                                    timeout_seconds=DEFAULT_GEMINI_TIMEOUT_SECONDS,
+                                )
+                                gemini_report_dict = g_res.model_dump()
+                                gemini_meta = {
+                                    "model": gemini_cfg["model"],
+                                    "elapsed": time.perf_counter() - t0,
+                                }
+                            except Exception as exc:
+                                gemini_error_msg = format_gemini_error(exc)
 
                 st.session_state["last_analysis"] = {
                     "original_bgr": image_bgr,
@@ -399,6 +1018,7 @@ def tab_analyze_photo(
                     "macvi_report": macvi_report,
                     "gemini_report": gemini_report_dict,
                     "gemini_error": gemini_error_msg,
+                    "gemini_meta": gemini_meta,
                     "saved_id": None,
                 }
 
@@ -406,7 +1026,7 @@ def tab_analyze_photo(
         if not analysis:
             st.image(
                 cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB),
-                caption="Pré-visualização da imagem enviada",
+                caption="Pré-visualização da imagem carregada",
                 use_container_width=True,
             )
             return
@@ -418,18 +1038,23 @@ def tab_analyze_photo(
         st.caption(outcome.mode_notice)
         st.image(
             annotated_rgb,
-            caption=f"Resultado anotado ({len(outcome.detections)} detecção(ões))",
+            caption=f"Saída anotada ({len(outcome.detections)} detecção(ões))",
             use_container_width=True,
         )
 
         # Métricas MACVI
+        short_macvi_status = {
+            "aprovado_auto": "Confiável",
+            "revisao_humana": "Revisão MACVI",
+            "sem_ocorrencias": "Sem Alertas",
+        }.get(macvi_report.status, MACVI_STATUS_LABELS.get(macvi_report.status, macvi_report.status))
         m1, m2, m3, m4 = st.columns(4)
         m1.metric("Detecções", len(outcome.detections))
-        m2.metric("Confiabilidade MACVI", f"{macvi_report.trust_score:.0%}")
+        m2.metric("Score MACVI", f"{macvi_report.trust_score:.0%}")
         m3.metric("Nitidez", f"{macvi_report.image_metrics.get('sharpness', 0):.0f}")
-        m4.metric("Status MACVI", MACVI_STATUS_LABELS.get(macvi_report.status, macvi_report.status))
+        m4.metric("Status", short_macvi_status)
 
-        st.markdown(f"**Resumo MACVI:** {macvi_report.summary}")
+        st.markdown(f"**Diagnóstico MACVI:** {macvi_report.summary}")
         render_macvi_alerts([a.to_dict() for a in macvi_report.alerts])
 
         if outcome.detections:
@@ -447,41 +1072,121 @@ def tab_analyze_photo(
                 )
             st.dataframe(pd.DataFrame(det_rows), use_container_width=True, hide_index=True)
 
-        st.markdown("#### ✨ Segunda Opinião Multimodal & Protocolo 156 (Google Gemini)")
-        if analysis.get("gemini_error"):
-            st.warning(analysis["gemini_error"])
-
-        btn_label = (
-            "Gerar laudo técnico e protocolo 156 com Gemini"
-            if analysis.get("gemini_report") is None
-            else "Atualizar laudo técnico com Gemini"
+        st.divider()
+        render_section_header(
+            "AUDITORIA MULTIMODAL",
+            "Segunda Opinião & Protocolo 156 (Google Gemini)",
         )
-        if st.button(btn_label, key="btn_run_gemini", use_container_width=True):
-            with st.spinner("Consultando segunda opinião multimodal no Google Gemini..."):
-                try:
-                    g_res = analyze_sidewalk_with_gemini(
-                        image_bgr=analysis["original_bgr"],
-                        detections=outcome.detections,
-                        macvi_report=macvi_report,
-                        address_note=address_note,
-                        latitude=st.session_state["picker_lat"],
-                        longitude=st.session_state["picker_lon"],
-                        api_key=gemini_cfg["api_key"] or None,
-                        model=gemini_cfg["model"],
-                    )
-                    analysis["gemini_report"] = g_res.model_dump()
-                    analysis["gemini_error"] = None
-                except GeminiConfigurationError as exc:
-                    st.warning(str(exc))
-                except Exception as exc:
-                    st.warning(f"Não foi possível consultar o Gemini agora: {exc}")
+        key_status = gemini_cfg["key_status"]
 
-        if analysis.get("gemini_report"):
+        if not key_status["configured"]:
+            st.warning(
+                "Sem GEMINI_API_KEY configurada — nenhuma requisição será enviada ao Google Gemini. "
+                "Informe sua chave do Google AI Studio na barra lateral para habilitar o laudo técnico."
+            )
+        else:
+            if key_status["format_warning"]:
+                st.warning(key_status["format_warning"])
+
+            btn_label = (
+                "Gerar laudo técnico e Protocolo 156 com Gemini"
+                if analysis.get("gemini_report") is None
+                else "Atualizar laudo técnico com Gemini"
+            )
+            if st.button(btn_label, key="btn_run_gemini", use_container_width=True):
+                t0 = time.perf_counter()
+                timeout_s = DEFAULT_GEMINI_TIMEOUT_SECONDS
+                with st.status(
+                    f"Enviando requisição multimodal para {gemini_cfg['model']}...",
+                    expanded=True,
+                ) as status_box:
+                    st.write("1. Verificando GEMINI_API_KEY e preparando imagem + contexto MACVI...")
+                    timer_placeholder = st.empty()
+                    progress_bar = st.progress(0.0)
+                    try:
+                        with ThreadPoolExecutor(max_workers=1) as executor:
+                            future = executor.submit(
+                                analyze_sidewalk_with_gemini,
+                                image_bgr=analysis["original_bgr"],
+                                detections=outcome.detections,
+                                macvi_report=macvi_report,
+                                address_note=address_note,
+                                latitude=st.session_state["picker_lat"],
+                                longitude=st.session_state["picker_lon"],
+                                api_key=gemini_cfg["api_key"] or None,
+                                model=gemini_cfg["model"],
+                                timeout_seconds=timeout_s,
+                            )
+                            while not future.done():
+                                elapsed_now = time.perf_counter() - t0
+                                timer_placeholder.markdown(
+                                    f"<div class='mono' style='font-size:0.86rem;color:#38BDF8;'>"
+                                    f"Tempo decorrido: <strong>{elapsed_now:04.1f}s</strong> / {timeout_s:.0f}s "
+                                    f"— aguardando resposta de {html.escape(gemini_cfg['model'])}..."
+                                    f"</div>",
+                                    unsafe_allow_html=True,
+                                )
+                                progress_bar.progress(min(elapsed_now / timeout_s, 0.99))
+                                time.sleep(0.15)
+                            g_res = future.result()
+
+                        elapsed = time.perf_counter() - t0
+                        progress_bar.progress(1.0)
+                        timer_placeholder.markdown(
+                            f"<div class='mono' style='font-size:0.86rem;color:#34D399;'>"
+                            f"Tempo total da requisição: <strong>{elapsed:.2f}s</strong>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                        analysis["gemini_report"] = g_res.model_dump()
+                        analysis["gemini_error"] = None
+                        analysis["gemini_meta"] = {
+                            "model": gemini_cfg["model"],
+                            "elapsed": elapsed,
+                        }
+                        status_box.update(
+                            label=f"Laudo técnico gerado com sucesso em {elapsed:.2f}s ({gemini_cfg['model']}).",
+                            state="complete",
+                            expanded=False,
+                        )
+                    except Exception as exc:
+                        elapsed = time.perf_counter() - t0
+                        progress_bar.empty()
+                        timer_placeholder.markdown(
+                            f"<div class='mono' style='font-size:0.86rem;color:#FB7185;'>"
+                            f"Requisição encerrada com erro após <strong>{elapsed:.2f}s</strong>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+                        err_msg = format_gemini_error(exc)
+                        analysis["gemini_error"] = f"{err_msg} (tempo decorrido: {elapsed:.2f}s)"
+                        analysis["gemini_meta"] = None
+                        status_box.update(
+                            label=f"Falha na requisição ao Google Gemini após {elapsed:.2f}s.",
+                            state="error",
+                            expanded=False,
+                        )
+
+        if analysis.get("gemini_error"):
+            st.error(analysis["gemini_error"])
+        elif analysis.get("gemini_report"):
+            meta = analysis.get("gemini_meta") or {}
+            if meta:
+                st.success(
+                    f"Requisição ao Google Gemini concluída com sucesso "
+                    f"(modelo: {meta.get('model', gemini_cfg['model'])} | tempo: {meta.get('elapsed', 0.0):.1f}s)."
+                )
             render_gemini_report_card(analysis["gemini_report"])
+        elif key_status["configured"]:
+            st.info(
+                f"{key_status['message']} Clique no botão acima para enviar a requisição "
+                "e gerar o laudo técnico + Protocolo 156."
+            )
 
         # Persistência no SQLite
+        st.write("")
         if analysis["saved_id"] is None:
-            if st.button("Registrar ocorrência no mapa e banco SQLite", type="secondary", use_container_width=True):
+            if st.button("Registrar ocorrência no mapa e banco SQLite", type="primary", use_container_width=True):
                 orig_file, ann_file = save_image_pair(
                     analysis["original_bgr"],
                     analysis["annotated_bgr"],
@@ -503,43 +1208,56 @@ def tab_analyze_photo(
                 analysis["saved_id"] = occ_id
                 if macvi_report.needs_human_review:
                     st.warning(
-                        f"Ocorrência #{occ_id} salva e enviada para a **Fila MACVI (Revisão Humana)**."
+                        f"Ocorrência #{occ_id} persistida e encaminhada para a Fila MACVI (Revisão Humana)."
                     )
                 else:
-                    st.success(f"Ocorrência #{occ_id} registrada com sucesso no mapa urbano!")
+                    st.success(f"Ocorrência #{occ_id} registrada com sucesso no mapa urbano.")
         else:
-            st.success(f"Já registrada no banco com ID #{analysis['saved_id']}.")
+            st.success(f"Ocorrência já persistida no SQLite sob o ID #{analysis['saved_id']}.")
 
 
 def tab_map_view(db: OccurrenceDatabase) -> None:
-    st.subheader("Mapa de Problemas de Acessibilidade Urbana")
+    render_section_header(
+        "GEOPROCESSAMENTO // FOLIUM",
+        "Mapa de Problemas de Acessibilidade Urbana",
+        "Visualize pontos críticos, agrupe marcadores ou ative o mapa de calor para priorização de manutenção.",
+    )
 
-    f1, f2, f3, f4 = st.columns([2, 2, 1, 1])
-    selected_cats = f1.multiselect(
-        "Filtrar categorias",
-        options=CATEGORY_KEYS,
-        default=CATEGORY_KEYS,
-        format_func=lambda k: CATEGORIES[k].label,
-    )
-    status_options = list(REVIEW_STATUS_LABELS.keys())
-    selected_statuses = f2.multiselect(
-        "Status de validação",
-        options=status_options,
-        default=["auto_aprovado", "aprovado", "corrigido", "pendente"],
-        format_func=lambda k: REVIEW_STATUS_LABELS[k],
-    )
-    show_heatmap = f3.checkbox("Mapa de calor", value=False)
-    cluster_markers = f4.checkbox("Agrupar pinos", value=False)
+    with st.container(border=True):
+        f1, f2 = st.columns(2, gap="medium")
+        selected_cats = f1.multiselect(
+            "Filtrar categorias",
+            options=CATEGORY_KEYS,
+            default=CATEGORY_KEYS,
+            format_func=lambda k: CATEGORIES[k].label,
+        )
+        status_options = list(REVIEW_STATUS_LABELS.keys())
+        selected_statuses = f2.multiselect(
+            "Status de validação",
+            options=status_options,
+            default=["auto_aprovado", "aprovado", "corrigido", "pendente"],
+            format_func=lambda k: REVIEW_STATUS_LABELS[k],
+        )
+        f3, f4, _ = st.columns([1.2, 1.2, 2.6])
+        show_heatmap = f3.checkbox("Mapa de calor", value=False)
+        cluster_markers = f4.checkbox("Agrupar pinos", value=False)
 
     occurrences = db.list_occurrences(
         categories=selected_cats if selected_cats else None,
         review_statuses=selected_statuses if selected_statuses else None,
     )
 
-    st.caption(
-        f"Exibindo **{len(occurrences)}** ocorrência(s). "
-        "Cores dos pinos: Vermelho = Pavimento Danificado | Laranja = Desnível | "
-        "Roxo = Obstáculo | Azul-acinzentado = Em revisão MACVI."
+    st.markdown(
+        f"""
+        <div class="legend-strip">
+            <span class="mono" style="color: #F1F5F9; font-weight: 600;">EXIBINDO: {len(occurrences)} OCORRÊNCIA(S)</span>
+            <span class="legend-item"><span class="status-dot" style="background: #E53935;"></span>Pavimento Danificado</span>
+            <span class="legend-item"><span class="status-dot" style="background: #FB8C00;"></span>Desnível</span>
+            <span class="legend-item"><span class="status-dot" style="background: #8E24AA;"></span>Obstáculo</span>
+            <span class="legend-item"><span class="status-dot" style="background: #5F9EA0;"></span>Em revisão MACVI</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
     fmap = build_occurrences_map(
@@ -567,7 +1285,7 @@ def tab_map_view(db: OccurrenceDatabase) -> None:
                     "Local": occ["address_note"] or "—",
                     "Categorias": ", ".join(cats) if cats else "Sem detecções",
                     "Detecções": len(occ["detections"]),
-                    "Confiabilidade MACVI": f"{occ['macvi_trust_score']:.0%}",
+                    "Score MACVI": f"{occ['macvi_trust_score']:.0%}",
                     "Status": REVIEW_STATUS_LABELS.get(occ["review_status"], occ["review_status"]),
                     "Latitude": occ["latitude"],
                     "Longitude": occ["longitude"],
@@ -577,32 +1295,32 @@ def tab_map_view(db: OccurrenceDatabase) -> None:
     else:
         st.info(
             "Nenhuma ocorrência corresponde aos filtros atuais. "
-            "Envie uma foto na aba **Analisar Calçada** ou carregue dados de exemplo na aba **Painel & Dados**."
+            "Envie uma foto na aba Analisar Calçada ou carregue dados demonstrativos em Painel & Dados."
         )
 
 
 def tab_macvi_review_queue(db: OccurrenceDatabase) -> None:
-    st.subheader("Fila MACVI — Revisão Humana de Casos Incertos ou Inconsistentes")
-    st.caption(
-        "A camada MACVI encaminha automaticamente detecções em zona de incerteza, "
-        "conflitos entre categorias sobrepostas, imagens degradadas ou instabilidade sob espelhamento (TTA)."
+    render_section_header(
+        "HUMAN-IN-THE-LOOP // MACVI",
+        "Fila de Revisão Humana de Casos Incertos",
+        "Predições em zona de incerteza, conflitos inter-classe por IoU, imagens degradadas ou instabilidade sob TTA.",
     )
 
     pending = db.list_occurrences(only_pending_review=True)
     if not pending:
-        st.success("Fila de revisão limpa! Nenhuma ocorrência pendente no momento.")
+        st.success("Fila de revisão limpa. Nenhuma ocorrência pendente no momento.")
         return
 
-    st.info(f"**{len(pending)}** ocorrência(s) aguardando avaliação humana.")
+    st.info(f"{len(pending)} ocorrência(s) aguardando auditoria humana.")
 
     for occ in pending:
         occ_id = occ["id"]
         header = (
-            f"Ocorrência #{occ_id} — Confiabilidade MACVI: {occ['macvi_trust_score']:.0%} — "
+            f"Ocorrência #{occ_id}  |  Score MACVI: {occ['macvi_trust_score']:.0%}  |  "
             f"{occ['address_note'] or 'Sem endereço informado'}"
         )
         with st.expander(header, expanded=True):
-            c_img, c_info = st.columns([1.0, 1.3], gap="large")
+            c_img, c_info = st.columns([1.0, 1.35], gap="large")
 
             with c_img:
                 ann_file = occ.get("annotated_filename")
@@ -616,7 +1334,7 @@ def tab_macvi_review_queue(db: OccurrenceDatabase) -> None:
                             use_container_width=True,
                         )
                 else:
-                    st.info("Registro demonstrativo sem imagem anexada.")
+                    st.info("Registro demonstrativo sem arquivo de imagem anexado.")
 
                 metrics = occ.get("image_metrics") or {}
                 if metrics:
@@ -647,8 +1365,13 @@ def tab_macvi_review_queue(db: OccurrenceDatabase) -> None:
                     det_id = det["id"]
                     default_cat = det.get("corrected_category") or det["category"]
                     default_idx = option_keys.index(default_cat) if default_cat in option_keys else 0
+                    orig_label = (
+                        CATEGORIES[det["category"]].label
+                        if det["category"] in CATEGORIES
+                        else det["category"]
+                    )
                     chosen = st.selectbox(
-                        f"Detecção #{idx} (original: {CATEGORIES.get(det['category']).label if det['category'] in CATEGORIES else det['category']}, conf={det['confidence']:.0%})",
+                        f"Detecção #{idx} (original: {orig_label}, conf={det['confidence']:.0%})",
                         options=option_keys,
                         index=default_idx,
                         format_func=lambda k: option_labels[k],
@@ -657,7 +1380,7 @@ def tab_macvi_review_queue(db: OccurrenceDatabase) -> None:
                     corrections[det_id] = chosen
 
                 reviewer_notes = st.text_input(
-                    "Observação do avaliador",
+                    "Observação técnica do avaliador",
                     placeholder="Ex.: Confirmado desnível de ~4 cm na placa de concreto.",
                     key=f"rev_note_{occ_id}",
                 )
@@ -685,108 +1408,121 @@ def tab_macvi_review_queue(db: OccurrenceDatabase) -> None:
 
 
 def tab_dashboard(db: OccurrenceDatabase) -> None:
-    st.subheader("Painel de Monitoramento, Exportação e Utilitários")
+    render_section_header(
+        "TELEMETRIA & EXPORTAÇÃO",
+        "Painel de Monitoramento e Dados",
+        "Indicadores consolidados do banco SQLite, distribuição por categoria e exportação para SIG / QGIS.",
+    )
 
     stats = db.get_summary_metrics()
     c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Ocorrências Totais", stats["total_occurrences"])
-    c2.metric("Aprovadas Auto (MACVI)", stats["auto_approved"])
-    c3.metric("Fila Revisão MACVI", stats["pending_review"])
-    c4.metric("Revisadas por Humanos", stats["reviewed_count"])
-    c5.metric("Confiabilidade Média", f"{stats['avg_trust_score']:.0%}")
+    c1.metric("Total", stats["total_occurrences"])
+    c2.metric("Auto-aprovadas", stats["auto_approved"])
+    c3.metric("Fila MACVI", stats["pending_review"])
+    c4.metric("Revisadas", stats["reviewed_count"])
+    c5.metric("Score Médio", f"{stats['avg_trust_score']:.0%}")
 
-    st.divider()
-    col_chart, col_actions = st.columns([1.4, 1.0], gap="large")
+    st.write("")
+    col_chart, col_actions = st.columns([1.45, 1.0], gap="large")
 
     with col_chart:
-        st.markdown("#### Ocorrências válidas por categoria")
-        cat_counts = {
-            CATEGORIES[k].label: stats["by_category"].get(k, 0) for k in CATEGORY_KEYS
-        }
-        chart_df = pd.DataFrame(
-            {"Categoria": list(cat_counts.keys()), "Quantidade": list(cat_counts.values())}
-        ).set_index("Categoria")
-        st.bar_chart(chart_df)
+        with st.container(border=True):
+            st.markdown("##### Distribuição de ocorrências válidas por categoria")
+            cat_counts = {
+                CATEGORIES[k].label: stats["by_category"].get(k, 0) for k in CATEGORY_KEYS
+            }
+            chart_df = pd.DataFrame(
+                {"Categoria": list(cat_counts.keys()), "Quantidade": list(cat_counts.values())}
+            ).set_index("Categoria")
+            st.bar_chart(chart_df, color="#38BDF8")
 
     with col_actions:
-        st.markdown("#### Exportação de Dados (CSV & GeoJSON)")
-        all_occ = db.list_occurrences(limit=2000)
+        with st.container(border=True):
+            st.markdown("##### Exportação de Dados (CSV & GeoJSON)")
+            all_occ = db.list_occurrences(limit=2000)
 
-        if all_occ:
-            flat_rows = []
-            for occ in all_occ:
-                cats = [
-                    d.get("corrected_category") or d.get("category")
-                    for d in occ["detections"]
-                    if (d.get("corrected_category") or d.get("category")) != "nenhum"
-                ]
-                flat_rows.append(
-                    {
-                        "id": occ["id"],
-                        "created_at": occ["created_at"],
-                        "latitude": occ["latitude"],
-                        "longitude": occ["longitude"],
-                        "address_note": occ["address_note"],
-                        "categories": ";".join(cats),
-                        "detection_count": len(cats),
-                        "model_mode": occ["model_mode"],
-                        "macvi_status": occ["macvi_status"],
-                        "macvi_trust_score": occ["macvi_trust_score"],
-                        "review_status": occ["review_status"],
-                        "reviewer_notes": occ["reviewer_notes"],
-                    }
+            if all_occ:
+                flat_rows = []
+                for occ in all_occ:
+                    cats = [
+                        d.get("corrected_category") or d.get("category")
+                        for d in occ["detections"]
+                        if (d.get("corrected_category") or d.get("category")) != "nenhum"
+                    ]
+                    flat_rows.append(
+                        {
+                            "id": occ["id"],
+                            "created_at": occ["created_at"],
+                            "latitude": occ["latitude"],
+                            "longitude": occ["longitude"],
+                            "address_note": occ["address_note"],
+                            "categories": ";".join(cats),
+                            "detection_count": len(cats),
+                            "model_mode": occ["model_mode"],
+                            "macvi_status": occ["macvi_status"],
+                            "macvi_trust_score": occ["macvi_trust_score"],
+                            "review_status": occ["review_status"],
+                            "reviewer_notes": occ["reviewer_notes"],
+                        }
+                    )
+                csv_bytes = pd.DataFrame(flat_rows).to_csv(index=False).encode("utf-8")
+                geojson_bytes = json.dumps(
+                    occurrences_to_geojson(all_occ),
+                    ensure_ascii=False,
+                    indent=2,
+                ).encode("utf-8")
+
+                st.download_button(
+                    "Exportar CSV (.csv)",
+                    data=csv_bytes,
+                    file_name="ocorrencias_calcadas.csv",
+                    mime="text/csv",
+                    use_container_width=True,
                 )
-            csv_bytes = pd.DataFrame(flat_rows).to_csv(index=False).encode("utf-8")
-            geojson_bytes = json.dumps(
-                occurrences_to_geojson(all_occ),
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
+                st.download_button(
+                    "Exportar GeoJSON (.geojson / QGIS)",
+                    data=geojson_bytes,
+                    file_name="ocorrencias_calcadas.geojson",
+                    mime="application/geo+json",
+                    use_container_width=True,
+                )
+            else:
+                st.caption("Registre ou importe ocorrências para habilitar a exportação.")
 
-            st.download_button(
-                "Baixar CSV das ocorrências",
-                data=csv_bytes,
-                file_name="ocorrencias_calcadas.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-            st.download_button(
-                "Baixar GeoJSON (compatível com QGIS / mapas)",
-                data=geojson_bytes,
-                file_name="ocorrencias_calcadas.geojson",
-                mime="application/geo+json",
-                use_container_width=True,
-            )
-        else:
-            st.caption("Registre ou importe ocorrências para habilitar a exportação.")
-
-        st.divider()
-        st.markdown("#### Dados de Demonstração")
-        if st.button("Carregar 4 exemplos em Porto Alegre (Mapa + Fila MACVI)", use_container_width=True):
-            count = db.seed_demo_occurrences()
-            st.success(f"{count} ocorrências demonstrativas inseridas no SQLite!")
-            st.rerun()
+            st.divider()
+            st.markdown("##### Carga de Demonstração")
+            st.caption("Insere 4 registros georreferenciados em Porto Alegre (RS) para testes do mapa e da fila MACVI.")
+            if st.button("Carregar 4 exemplos em Porto Alegre", use_container_width=True):
+                count = db.seed_demo_occurrences()
+                st.success(f"{count} ocorrências demonstrativas inseridas no SQLite.")
+                st.rerun()
 
 
 def main() -> None:
-    st.title("♿ Detecção de Problemas em Calçadas — Acessibilidade Urbana")
-    st.caption(
-        "Visão computacional com YOLO + OpenCV, segunda opinião multimodal com Google Gemini, "
-        "mapeamento geográfico com Folium, armazenamento em SQLite e monitoramento experimental com MACVI."
-    )
+    inject_custom_css()
 
     db = get_database()
     mode, macvi_cfg, gemini_cfg = render_sidebar()
 
-    pending_count = db.get_summary_metrics()["pending_review"]
-    macvi_tab_title = f"🔍 Fila MACVI ({pending_count})" if pending_count else "🔍 Fila MACVI"
+    summary = db.get_summary_metrics()
+    pending_count = summary["pending_review"]
+
+    render_hero_header(
+        has_custom_model=CUSTOM_MODEL_PATH.exists(),
+        selected_mode=mode,
+        gemini_ready=bool(gemini_cfg["api_key"] or has_env_api_key()),
+        total_occurrences=summary["total_occurrences"],
+        pending_review=pending_count,
+    )
+
+    macvi_tab_title = f"Fila MACVI ({pending_count})" if pending_count else "Fila MACVI"
 
     tab1, tab2, tab3, tab4 = st.tabs(
         [
-            "📷 Analisar Calçada",
-            "🗺️ Mapa de Acessibilidade",
+            "Analisar Calçada",
+            "Mapa de Acessibilidade",
             macvi_tab_title,
-            "📊 Painel & Dados",
+            "Painel & Dados",
         ]
     )
 

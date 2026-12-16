@@ -148,7 +148,8 @@ projeto/
 ├── training/
 │   ├── dataset.yaml            # Configuração de classes padrão para o YOLO
 │   ├── prepare_dataset.py      # Script para padronizar/remapear datasets Roboflow/YOLO nas 3 classes
-│   └── train_yolo.py           # Treino e validação do YOLO com exportação automática para models/best.pt
+│   ├── train_yolo.py           # Treino e validação local do YOLO com exportação para models/best.pt
+│   └── treino_yolo_calcadas_colab.ipynb  # Notebook pronto para Google Colab (GPU T4 + matriz de confusão)
 ├── tests/
 │   ├── test_database.py        # Testes do banco SQLite e fila de revisão
 │   ├── test_detector_and_geo.py# Testes do detector OpenCV, GeoJSON e mapa Folium
@@ -180,11 +181,22 @@ $env:GEMINI_API_KEY = "SUA_CHAVE_DO_GOOGLE_AI_STUDIO"
 .\.venv\Scripts\streamlit.exe run app.py
 ```
 
+> **Atalho rápido no Windows:** você também pode dar **duplo clique** em [`iniciar_projeto.bat`](iniciar_projeto.bat) — o script cria o `.venv` (se ainda não existir), instala as dependências e inicia o aplicativo automaticamente em `http://localhost:8501`.
+
 > **Modo Protótipo e Dados de Demonstração:** mesmo sem `GEMINI_API_KEY` ou sem treinar um modelo próprio em `models/best.pt`, o aplicativo funciona de ponta a ponta localmente combinando YOLO pré-treinado (obstáculos) + análise OpenCV (danos e desníveis) + MACVI. A chave do Gemini também pode ser informada diretamente na barra lateral do Streamlit para gerar a segunda opinião multimodal e o texto de protocolo 156. Na aba **📊 Painel & Dados**, também é possível carregar **4 ocorrências demonstrativas em Porto Alegre (RS)** para testar o mapa e a fila de revisão MACVI imediatamente.
 
 ---
 
 ## 🏋️ Treinamento do Modelo YOLO
+
+### Opção A — Google Colab com GPU T4 gratuita (Recomendado)
+
+1. Abra o notebook [`training/treino_yolo_calcadas_colab.ipynb`](training/treino_yolo_calcadas_colab.ipynb) no **Google Colab** e selecione **Ambiente de execução → GPU (T4)**.
+2. Baixe a base **Sidewalk Damage** (Roboflow) no formato **YOLOv8 / YOLO11 (.zip)** e envie na célula 2 (ou informe sua `ROBOFLOW_API_KEY`).
+3. Execute todas as células: o notebook padroniza as 3 classes, treina o `yolo11n.pt`, exibe curvas de loss/mAP, **matriz de confusão**, análise de casos incertos (MACVI) e faz o download automático de `best.pt` e `relatorio_treino_yolo.zip`.
+4. Copie o `best.pt` baixado para `models/best.pt`.
+
+### Opção B — Treinamento Local
 
 1. Baixe a base **Sidewalk Damage** (Roboflow) no formato **YOLOv8 / YOLO11**.
 2. Padronize as categorias para `pavimento_danificado` (0), `desnivel` (1) e `obstaculo` (2):

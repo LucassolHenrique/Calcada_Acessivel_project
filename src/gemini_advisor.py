@@ -15,6 +15,7 @@ from src.macvi import Detection, MacviReport
 
 DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
 AVAILABLE_GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+DEFAULT_GEMINI_TIMEOUT_SECONDS = 30.0
 
 SYSTEM_INSTRUCTION = (
     "Você é um especialista em acessibilidade urbana (NBR 9050 e ODS 11). "
@@ -53,6 +54,77 @@ class GeminiAccessibilityReport(BaseModel):
 def has_env_api_key() -> bool:
     """Retorna True quando `GEMINI_API_KEY` está definida no ambiente."""
     return bool((os.environ.get("GEMINI_API_KEY") or "").strip())
+
+
+def resolve_gemini_api_key(api_key: str | None = None) -> tuple[str, str]:
+    """Resolve a chave Gemini a partir da sessão ou do ambiente.
+
+    Retorna `(chave, origem)` onde origem é `'session'`, `'env'` ou `'missing'`.
+    """
+    session_key = (api_key or "").strip()
+    if session_key:
+        return session_key, "session"
+    env_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if env_key:
+        return env_key, "env"
+    return "", "missing"
+
+
+def get_gemini_key_status(api_key: str | None = None) -> dict[str, Any]:
+    """Retorna diagnóstico estruturado sobre a disponibilidade e formato da GEMINI_API_KEY."""
+    resolved, source = resolve_gemini_api_key(api_key)
+    if not resolved:
+        return {
+            "configured": False,
+            "source": "missing",
+            "message": "Nenhuma GEMINI_API_KEY configurada. Requisições ao Gemini estão bloqueadas.",
+            "format_warning": None,
+        }
+
+    format_warning: str | None = None
+    if not resolved.startswith("AIza"):
+        format_warning = (
+            "A chave informada não começa com 'AIza' (padrão do Google AI Studio). "
+            "Se for uma chave Vertex AI / Express (ex.: 'AQ...'), a chamada pode ser recusada pela API padrão."
+        )
+
+    source_label = "sessão atual" if source == "session" else "variável de ambiente GEMINI_API_KEY"
+    return {
+        "configured": True,
+        "source": source,
+        "message": f"Chave Gemini detectada ({source_label}).",
+        "format_warning": format_warning,
+    }
+
+
+def format_gemini_error(exc: Exception) -> str:
+    """Traduz erros do SDK/HTTP do Gemini em mensagens claras para a interface."""
+    if isinstance(exc, GeminiConfigurationError):
+        return str(exc)
+
+    raw = str(exc).strip() or exc.__class__.__name__
+    low = raw.lower()
+    if "timeout" in low or "timed out" in low:
+        return (
+            "Tempo limite excedido ao aguardar resposta do Google Gemini (30s). "
+            "Verifique sua conexão ou tente novamente."
+        )
+    if "401" in low or "403" in low or "api key" in low or "permission" in low or "unauthenticated" in low:
+        return (
+            f"Falha de autenticação na API do Google Gemini (chave inválida ou sem permissão). Detalhe: {raw}"
+        )
+    if "404" in low or "not found" in low:
+        return (
+            f"Modelo Gemini indisponível para esta chave/endpoint. Tente outro modelo na barra lateral. Detalhe: {raw}"
+        )
+    if "503" in low or "high demand" in low or "service_unavailable" in low or "overloaded" in low:
+        return (
+            "O modelo selecionado está com alta demanda temporária nos servidores do Google (HTTP 503). "
+            "Troque o modelo na barra lateral (ex.: gemini-3.5-flash-lite) ou tente novamente em alguns segundos."
+        )
+    if "429" in low or "quota" in low or "resource_exhausted" in low:
+        return f"Cota da API do Google Gemini excedida (HTTP 429). Detalhe: {raw}"
+    return f"Erro ao consultar a API do Google Gemini: {raw}"
 
 
 def _encode_bgr_to_jpeg_base64(image_bgr: np.ndarray, max_dim: int = 1024) -> str:
@@ -164,6 +236,7 @@ def analyze_sidewalk_with_gemini(
     api_key: str | None = None,
     model: str = DEFAULT_GEMINI_MODEL,
     client: Any = None,
+    timeout_seconds: float = DEFAULT_GEMINI_TIMEOUT_SECONDS,
 ) -> GeminiAccessibilityReport:
     """Executa segunda opinião multimodal via Interactions API do SDK `google-genai`."""
     image_b64 = _encode_bgr_to_jpeg_base64(image_bgr)
@@ -195,14 +268,18 @@ def analyze_sidewalk_with_gemini(
     }
 
     if client is None:
-        resolved_key = (api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
+        resolved_key, _ = resolve_gemini_api_key(api_key)
         if not resolved_key:
             raise GeminiConfigurationError(
                 "Chave GEMINI_API_KEY não configurada. Informe na barra lateral ou defina a variável de ambiente."
             )
         from google import genai
 
-        with genai.Client(api_key=resolved_key) as owned_client:
+        client_kwargs: dict[str, Any] = {"api_key": resolved_key}
+        if timeout_seconds and timeout_seconds > 0:
+            client_kwargs["http_options"] = {"timeout": int(timeout_seconds * 1000)}
+
+        with genai.Client(**client_kwargs) as owned_client:
             interaction = owned_client.interactions.create(**request_kwargs)
     else:
         interaction = client.interactions.create(**request_kwargs)

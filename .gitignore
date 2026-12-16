@@ -15,7 +15,7 @@ data/dataset/
 runs/
 *.pt
 !models/.gitkeep
-models/*.pt
+!models/best.pt
 
 # IDE e SO
 .vscode/
@@ -23,5 +23,6 @@ models/*.pt
 .DS_Store
 Thumbs.db
 
-# Notas privadas de estudo e IA (não versionar)
+# Materiais de aula e notas privadas (não versionar)
+base/
 README_NOTAS_IA.md

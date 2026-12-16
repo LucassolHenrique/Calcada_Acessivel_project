@@ -17,6 +17,8 @@ from src.gemini_advisor import (
     GeminiAccessibilityReport,
     GeminiConfigurationError,
     analyze_sidewalk_with_gemini,
+    format_gemini_error,
+    get_gemini_key_status,
 )
 from src.macvi import Detection, MacviAlert, MacviReport
 
@@ -184,3 +186,23 @@ def test_database_persists_gemini_report_and_migrates_legacy_schema(tmp_path: Pa
     loaded = db.get_occurrence(occ_id)
     assert loaded is not None
     assert loaded["gemini_report"] == gemini_payload
+
+
+def test_gemini_key_status_and_error_formatting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    missing = get_gemini_key_status("")
+    assert missing["configured"] is False
+    assert missing["source"] == "missing"
+
+    non_standard = get_gemini_key_status("AQ.example_vertex_style_key")
+    assert non_standard["configured"] is True
+    assert non_standard["source"] == "session"
+    assert non_standard["format_warning"] is not None
+
+    ai_studio = get_gemini_key_status("AIzaSyExampleKey123")
+    assert ai_studio["configured"] is True
+    assert ai_studio["format_warning"] is None
+
+    assert "Tempo limite" in format_gemini_error(TimeoutError("Request timed out"))
+    assert "autenticação" in format_gemini_error(RuntimeError("403 PERMISSION_DENIED: invalid API key"))
