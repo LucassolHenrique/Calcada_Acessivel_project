@@ -37,7 +37,13 @@ from src.gemini_advisor import (
     get_gemini_key_status,
     has_env_api_key,
 )
-from src.geo_utils import extract_gps_from_image_bytes, occurrences_to_geojson
+from src.geo_utils import (
+    extract_gps_from_image_bytes,
+    occurrences_to_geojson,
+    reverse_geocode,
+    search_addresses,
+    validate_coordinates,
+)
 from src.macvi import MacviMonitor, evaluate_image_quality
 from src.map_builder import build_location_picker_map, build_occurrences_map
 
@@ -573,6 +579,109 @@ def get_detector(mode: str, custom_model_exists: bool) -> SidewalkDetector:
     return SidewalkDetector(mode=mode, custom_model_path=CUSTOM_MODEL_PATH)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def cached_search_addresses(query: str) -> list[dict[str, Any]]:
+    return search_addresses(query, limit=6)
+
+
+@st.cache_resource
+def get_browser_geolocation_component() -> Any:
+    """Registra componente client-side que solicita GPS real ao navegador."""
+    html_markup = """
+    <div class="geo-wrap">
+        <button id="geo-btn" type="button">Usar minha localização (GPS do navegador)</button>
+        <div id="geo-status" class="geo-status"></div>
+    </div>
+    """
+    css_styles = """
+    .geo-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+        margin: 0.15rem 0 0.45rem 0;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    #geo-btn {
+        width: 100%;
+        min-height: 38px;
+        padding: 0.45rem 0.75rem;
+        border-radius: 8px;
+        border: 1px solid rgba(56, 189, 248, 0.42);
+        background: #111827;
+        color: #E2E8F0;
+        font-size: 0.875rem;
+        font-weight: 500;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+    }
+    #geo-btn:hover:not(:disabled) {
+        border-color: #38BDF8;
+        background: rgba(56, 189, 248, 0.12);
+        color: #F8FAFC;
+    }
+    #geo-btn:disabled {
+        opacity: 0.65;
+        cursor: wait;
+    }
+    .geo-status {
+        font-size: 0.78rem;
+        color: #94A3B8;
+        min-height: 0.9rem;
+    }
+    """
+    js_code = """
+    export default function(component) {
+        const { parentElement, setTriggerValue } = component;
+        const btn = parentElement.querySelector('#geo-btn');
+        const status = parentElement.querySelector('#geo-status');
+        if (!btn || btn.dataset.bound === '1') {
+            return;
+        }
+        btn.dataset.bound = '1';
+        btn.addEventListener('click', () => {
+            if (!navigator.geolocation) {
+                const msg = 'Seu navegador não suporta geolocalização GPS.';
+                status.textContent = msg;
+                setTriggerValue('location', { error: msg, ts: Date.now() });
+                return;
+            }
+            btn.disabled = true;
+            status.textContent = 'Solicitando permissão de localização ao navegador...';
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    btn.disabled = false;
+                    const lat = Number(pos.coords.latitude.toFixed(6));
+                    const lon = Number(pos.coords.longitude.toFixed(6));
+                    const accuracy = Math.round(pos.coords.accuracy || 0);
+                    status.textContent = `GPS obtido (±${accuracy} m). Atualizando mapa...`;
+                    setTriggerValue('location', { lat, lon, accuracy, ts: Date.now() });
+                },
+                (err) => {
+                    btn.disabled = false;
+                    let msg = 'Não foi possível obter a localização pelo navegador.';
+                    if (err && err.code === 1) {
+                        msg = 'Permissão de localização negada no navegador. Libere no ícone de cadeado da barra de endereço ou clique no mapa.';
+                    } else if (err && err.code === 2) {
+                        msg = 'Sinal de localização indisponível no dispositivo. Busque a rua acima ou clique no mapa.';
+                    } else if (err && err.code === 3) {
+                        msg = 'Tempo esgotado ao aguardar a localização do navegador.';
+                    }
+                    status.textContent = msg;
+                    setTriggerValue('location', { error: msg, ts: Date.now() });
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        });
+    }
+    """
+    return st.components.v2.component(
+        "acessibilidade_browser_geolocation",
+        html=html_markup,
+        css=css_styles,
+        js=js_code,
+    )
+
+
 def decode_uploaded_image(raw_bytes: bytes) -> np.ndarray | None:
     arr = np.frombuffer(raw_bytes, dtype=np.uint8)
     img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -701,20 +810,7 @@ def render_sidebar() -> tuple[str, MacviConfig, dict[str, Any]]:
             "Pesos `models/best.pt` não encontrados. Operando em modo protótipo (YOLO base + OpenCV)."
         )
 
-    mode_options = {
-        "Automático (usa models/best.pt se existir)": "auto",
-        "Protótipo (YOLO base + OpenCV)": "yolo_demo",
-        "OpenCV offline (sem pesos .pt)": "opencv_fallback",
-    }
-    if has_custom:
-        mode_options["Modelo YOLO customizado (models/best.pt)"] = "custom_yolo"
-
-    selected_label = st.sidebar.selectbox(
-        "Modo de execução",
-        options=list(mode_options.keys()),
-        index=0,
-    )
-    selected_mode = mode_options[selected_label]
+    selected_mode = "auto"
 
     st.sidebar.divider()
     st.sidebar.markdown('<div class="sidebar-section-label">Camada MACVI (Auditoria)</div>', unsafe_allow_html=True)
@@ -882,11 +978,23 @@ def tab_analyze_photo(
             if camera_img is not None:
                 uploaded_bytes = camera_img.getvalue()
 
-    # Inicializa coordenadas selecionadas na sessão
+    # Inicializa coordenadas e campos de localização na sessão
     if "picker_lat" not in st.session_state:
         st.session_state["picker_lat"] = DEFAULT_MAP_CENTER[0]
         st.session_state["picker_lon"] = DEFAULT_MAP_CENTER[1]
         st.session_state["last_exif_hash"] = None
+    if "selected_address_label" not in st.session_state:
+        st.session_state["selected_address_label"] = ""
+    if "location_feedback" not in st.session_state:
+        st.session_state["location_feedback"] = None
+    if "search_suggestions" not in st.session_state:
+        st.session_state["search_suggestions"] = []
+    if "last_search_query" not in st.session_state:
+        st.session_state["last_search_query"] = ""
+    if "last_picked_suggestion" not in st.session_state:
+        st.session_state["last_picked_suggestion"] = None
+    if "last_browser_geo_ts" not in st.session_state:
+        st.session_state["last_browser_geo_ts"] = None
 
     if uploaded_bytes is not None:
         img_hash = hashlib.sha256(uploaded_bytes).hexdigest()
@@ -897,6 +1005,13 @@ def tab_analyze_photo(
             st.session_state.pop("last_analysis", None)
             if exif_gps is not None:
                 st.session_state["picker_lat"], st.session_state["picker_lon"] = exif_gps
+                resolved_addr = reverse_geocode(*exif_gps)
+                if resolved_addr:
+                    st.session_state["selected_address_label"] = resolved_addr
+                    st.session_state["location_feedback"] = (
+                        "success",
+                        f"Localização da foto identificada: {resolved_addr}",
+                    )
     else:
         st.session_state["last_exif_hash"] = None
         st.session_state["exif_detected"] = False
@@ -909,34 +1024,128 @@ def tab_analyze_photo(
         render_section_header(
             "GEORREFERENCIAMENTO",
             "1. Localização da Ocorrência",
-            "Clique no mapa para ajustar o ponto ou informe as coordenadas manualmente.",
+            "Pesquise a rua para ver opções em Porto Alegre, use o GPS do navegador ou clique no mapa.",
         )
         if st.session_state.get("exif_detected"):
-            st.success("Coordenadas GPS extraídas automaticamente dos metadados EXIF da imagem.")
+            st.success("Localização extraída automaticamente dos metadados GPS da foto.")
 
-        c_lat, c_lon = st.columns(2)
-        lat_val = c_lat.number_input(
-            "Latitude",
-            value=float(st.session_state["picker_lat"]),
-            format="%.6f",
-            min_value=-90.0,
-            max_value=90.0,
+        col_in, col_btn = st.columns([3.2, 1.1], vertical_alignment="bottom")
+        search_query = col_in.text_input(
+            "Pesquisar rua, bairro ou ponto de referência",
+            key="address_search_input",
+            placeholder="Ex.: Av. Borges de Medeiros, Parque Farroupilha...",
         )
-        lon_val = c_lon.number_input(
-            "Longitude",
-            value=float(st.session_state["picker_lon"]),
-            format="%.6f",
-            min_value=-180.0,
-            max_value=180.0,
-        )
-        st.session_state["picker_lat"] = lat_val
-        st.session_state["picker_lon"] = lon_val
+        search_clicked = col_btn.button("Buscar", use_container_width=True)
 
-        address_note = st.text_input(
-            "Endereço ou ponto de referência (opcional)",
-            placeholder="Ex.: Av. Borges de Medeiros, 500 — próximo ao ponto de ônibus",
-        )
+        cleaned_query = search_query.strip()
+        if search_clicked and not cleaned_query:
+            st.session_state["location_feedback"] = (
+                "warning",
+                "Digite o nome da rua, bairro ou ponto de referência antes de buscar.",
+            )
+        elif not cleaned_query and st.session_state["last_search_query"]:
+            st.session_state["last_search_query"] = ""
+            st.session_state["search_suggestions"] = []
+            st.session_state["last_picked_suggestion"] = None
+            st.session_state.pop("address_suggestion_select", None)
+        elif cleaned_query and (
+            search_clicked or cleaned_query != st.session_state["last_search_query"]
+        ):
+            results = cached_search_addresses(cleaned_query)
+            st.session_state["last_search_query"] = cleaned_query
+            st.session_state["search_suggestions"] = results
+            st.session_state["last_picked_suggestion"] = None
+            st.session_state.pop("address_suggestion_select", None)
+            if results:
+                st.session_state["location_feedback"] = (
+                    "info",
+                    f"{len(results)} opção(ões) encontrada(s). Selecione a rua na lista abaixo.",
+                )
+            else:
+                st.session_state["location_feedback"] = (
+                    "warning",
+                    f"Nenhuma rua ou local encontrado para '{cleaned_query}'. Tente incluir o bairro ou clique no mapa.",
+                )
 
+        suggestions = st.session_state.get("search_suggestions") or []
+        if suggestions:
+            option_labels = ["— Selecione a rua / local na lista —"] + [
+                item["short_address"] for item in suggestions
+            ]
+            picked_idx = st.selectbox(
+                f"Ruas e locais encontrados ({len(suggestions)})",
+                options=list(range(len(option_labels))),
+                format_func=lambda i: option_labels[i],
+                key="address_suggestion_select",
+            )
+            if picked_idx > 0 and picked_idx != st.session_state.get("last_picked_suggestion"):
+                chosen = suggestions[picked_idx - 1]
+                st.session_state["picker_lat"] = chosen["latitude"]
+                st.session_state["picker_lon"] = chosen["longitude"]
+                st.session_state["selected_address_label"] = chosen["short_address"]
+                st.session_state["exif_detected"] = False
+                st.session_state["last_picked_suggestion"] = picked_idx
+                st.session_state["location_feedback"] = (
+                    "success",
+                    f"Local selecionado no mapa: {chosen['short_address']}",
+                )
+                st.rerun()
+
+        geo_component = get_browser_geolocation_component()
+        geo_result = geo_component(
+            key="browser_geo_btn",
+            on_location_change=lambda: None,
+        )
+        geo_payload = geo_result.get("location") if geo_result else None
+        if isinstance(geo_payload, dict) and geo_payload.get("ts") != st.session_state.get(
+            "last_browser_geo_ts"
+        ):
+            st.session_state["last_browser_geo_ts"] = geo_payload.get("ts")
+            if "error" in geo_payload:
+                st.session_state["location_feedback"] = (
+                    "warning",
+                    str(geo_payload["error"]),
+                )
+            else:
+                try:
+                    gps_lat = round(float(geo_payload["lat"]), 6)
+                    gps_lon = round(float(geo_payload["lon"]), 6)
+                    gps_acc = int(geo_payload.get("accuracy") or 0)
+                except (KeyError, TypeError, ValueError):
+                    gps_lat = None
+                    gps_lon = None
+                    gps_acc = 0
+
+                if gps_lat is not None and gps_lon is not None and validate_coordinates(
+                    gps_lat, gps_lon
+                ):
+                    st.session_state["picker_lat"] = gps_lat
+                    st.session_state["picker_lon"] = gps_lon
+                    st.session_state["exif_detected"] = False
+                    st.session_state["search_suggestions"] = []
+                    st.session_state["last_picked_suggestion"] = None
+                    st.session_state.pop("address_suggestion_select", None)
+                    resolved_addr = reverse_geocode(gps_lat, gps_lon) or "Localização atual (GPS)"
+                    st.session_state["selected_address_label"] = resolved_addr
+                    acc_txt = f" (±{gps_acc} m)" if gps_acc > 0 else ""
+                    st.session_state["location_feedback"] = (
+                        "success",
+                        f"Localização GPS do navegador obtida{acc_txt}: {resolved_addr}",
+                    )
+                    st.rerun()
+
+        feedback = st.session_state.get("location_feedback")
+        if feedback:
+            level, msg = feedback
+            if level == "success":
+                st.success(msg)
+            elif level == "info":
+                st.info(msg)
+            else:
+                st.warning(msg)
+
+        lat_val = float(st.session_state["picker_lat"])
+        lon_val = float(st.session_state["picker_lon"])
         picker_map = build_location_picker_map(lat_val, lon_val)
         picker_state = st_folium(
             picker_map,
@@ -952,7 +1161,25 @@ def tab_analyze_photo(
             if abs(new_lat - lat_val) > 1e-6 or abs(new_lon - lon_val) > 1e-6:
                 st.session_state["picker_lat"] = new_lat
                 st.session_state["picker_lon"] = new_lon
+                st.session_state["exif_detected"] = False
+                clicked_addr = reverse_geocode(new_lat, new_lon)
+                if clicked_addr:
+                    st.session_state["selected_address_label"] = clicked_addr
+                    st.session_state["location_feedback"] = (
+                        "success",
+                        f"Ponto ajustado no mapa: {clicked_addr}",
+                    )
+                else:
+                    st.session_state["location_feedback"] = (
+                        "info",
+                        "Ponto ajustado diretamente no mapa.",
+                    )
                 st.rerun()
+
+        address_note = st.session_state.get("selected_address_label") or cleaned_query
+        st.caption(
+            f"Local marcado no mapa: {address_note or 'Porto Alegre, RS'} (clique no mapa para ajustar)"
+        )
 
     with col_preview:
         render_section_header(
