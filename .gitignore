@@ -22,6 +22,8 @@ runs/
 .DS_Store
 Thumbs.db
 
-# Materiais de aula e notas privadas (não versionar)
+# Segredos locais do Streamlit
+.streamlit/secrets.toml
+
+# Materiais locais de aula (não versionar)
 base/
-README_NOTAS_IA.md

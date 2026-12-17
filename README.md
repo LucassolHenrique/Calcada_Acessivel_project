@@ -9,6 +9,8 @@
 
 Sistema funcional de inteligência artificial e georreferenciamento desenvolvido para **identificar, classificar e mapear problemas de acessibilidade urbana** em fotografias de calçadas, apoiando o diagnóstico de pontos críticos alinhado ao **ODS 11 — Cidades e Comunidades Sustentáveis**.
 
+> **Apresentação interativa (Prezi):** [Calçada Acessível — A cidade começa pelo caminho](https://prezi.com/page/5pbXzMsdfVHvNueFRDxseu/cal%C3%A7ada-acess%C3%ADvel-a-cidade-come%C3%A7a-pelo-caminho?referral_token=AnzpKnlnB3FN)
+
 ---
 
 ## 👥 Integrantes do Grupo e Divisão de Responsabilidades
@@ -129,10 +131,10 @@ Quando qualquer alerta é acionado, a ocorrência recebe o status `revisao_human
 - **Ultralytics YOLO**: detecção de objetos e localização por caixas delimitadoras.
 - **OpenCV**: processamento de imagens, análise de nitidez/iluminação, heurísticas de superfície e renderização das anotações.
 - **Google Gemini (`google-genai` / `gemini-4-hydrogen`)**: análise multimodal com saída estruturada (Pydantic) para segunda opinião sobre alertas da MACVI, classificação de risco e geração de texto pronto para protocolo 156.
-- **Streamlit**: interface web interativa com upload de fotos, captura por câmera, mapa, fila MACVI e painel analítico.
+- **Streamlit (1.68+)**: portal multipágina (`st.navigation`) em tema claro inspirado no DSGov, com área pública para cidadãos (wizard em 3 passos, mapa, consulta de protocolo e alto contraste) e **Área restrita** protegida por senha para a equipe técnica.
 - **SQLite**: banco relacional local para armazenar ocorrências, detecções, alertas MACVI e decisões de revisão.
-- **Folium & streamlit-folium**: mapa interativo (`OpenStreetMap`), marcadores por categoria, agrupamento (*MarkerCluster*) e mapa de calor (*HeatMap*).
-- **Pillow, Pandas, PyYAML & Pytest**: leitura de GPS EXIF, exportação CSV e GeoJSON, configuração de treino e testes automatizados.
+- **Folium (`CartoDB positron`) & streamlit-folium**: mapa interativo claro, marcadores por categoria, agrupamento (*MarkerCluster*), mapa de calor (*HeatMap*) e mini-mapas de consulta.
+- **Altair, Pillow, Pandas, PyYAML & Pytest**: gráficos horizontais por categoria e série diária, leitura de GPS EXIF, exportação CSV/GeoJSON e testes automatizados.
 
 ---
 
@@ -140,7 +142,13 @@ Quando qualquer alerta é acionado, a ocorrência recebe o status `revisao_human
 
 ```text
 projeto/
-├── app.py                      # Aplicação principal Streamlit (4 abas + barra lateral)
+├── app.py                      # Roteador multipágina Streamlit (Portal público + Área restrita)
+├── .streamlit/
+│   ├── config.toml             # Tema claro inspirado no DSGov e toolbar mínima
+│   └── secrets.toml.example    # Modelo para GEMINI_API_KEY e senha da Área restrita
+├── assets/
+│   ├── govbr.css               # Design system (tokens, botões pílula, alto contraste, mobile)
+│   └── logo.svg                # Identidade visual própria (Calçada Acessível)
 ├── iniciar_projeto.bat         # Atalho Windows para criar .venv, instalar dependências e rodar o app
 ├── requirements.txt            # Dependências Python
 ├── pytest.ini                  # Configuração do Pytest
@@ -153,7 +161,18 @@ projeto/
 │   ├── gemini_advisor.py       # Segunda opinião multimodal com Google Gemini (Interactions API + Pydantic)
 │   ├── geo_utils.py            # Extração de GPS EXIF e exportação GeoJSON
 │   ├── macvi.py                # Camada experimental MACVI (qualidade, conflito IoU, TTA e trust_score)
-│   └── map_builder.py          # Construção de mapas Folium e seletor de coordenadas
+│   ├── map_builder.py          # Construção de mapas Folium claros (CartoDB positron) e seletor
+│   └── ui/
+│       ├── auth.py             # Autenticação da área restrita via st.secrets
+│       ├── components.py       # Cards, stepper, badges, chips e estados vazios
+│       ├── copy.py             # Glossário cidadão, protocolos CA-AAAA-NNNNNN e datas BR
+│       ├── geolocation.py      # Busca de endereços (Nominatim) e GPS do navegador
+│       ├── layout.py           # Header institucional, breadcrumb, título e rodapé
+│       ├── state.py            # Persistência de configurações MACVI/Gemini em data/settings.json
+│       ├── theme.py            # Tokens de cor e modo Alto contraste
+│       └── pages/
+│           ├── public/         # home.py, report.py (wizard), map.py, track.py, about.py
+│           └── admin/          # login.py, review.py, dashboard.py (Altair), settings.py
 ├── training/
 │   ├── dataset.yaml            # Configuração de classes padrão para o YOLO
 │   ├── prepare_dataset.py      # Script para padronizar/remapear datasets Roboflow/YOLO nas 3 classes
@@ -186,8 +205,9 @@ python -m venv .venv
 # 2. Instalar as dependências
 pip install -r requirements.txt
 
-# 3. (Opcional) Configurar a chave do Google Gemini para laudo técnico e protocolo 156
-$env:GEMINI_API_KEY = "SUA_CHAVE_DO_GOOGLE_AI_STUDIO"
+# 3. Configurar segredos locais (Área restrita e, opcionalmente, Google Gemini)
+Copy-Item .streamlit/secrets.toml.example .streamlit/secrets.toml
+# Edite .streamlit/secrets.toml definindo [admin].password e (opcional) GEMINI_API_KEY
 
 # 4. Iniciar a aplicação Streamlit
 .\.venv\Scripts\streamlit.exe run app.py
@@ -195,7 +215,7 @@ $env:GEMINI_API_KEY = "SUA_CHAVE_DO_GOOGLE_AI_STUDIO"
 
 > **Atalho rápido no Windows:** você também pode dar **duplo clique** em [`iniciar_projeto.bat`](iniciar_projeto.bat) — o script cria o `.venv` (se ainda não existir), instala as dependências e inicia o aplicativo automaticamente em `http://localhost:8501`.
 
-> **Modo Protótipo e Dados de Demonstração:** mesmo sem `GEMINI_API_KEY` ou sem treinar um modelo próprio em `models/best.pt`, o aplicativo funciona de ponta a ponta localmente combinando YOLO pré-treinado (obstáculos) + análise OpenCV (danos e desníveis) + MACVI. A chave do Gemini também pode ser informada diretamente na barra lateral do Streamlit para gerar a segunda opinião multimodal e o texto de protocolo 156. Na aba **📊 Painel & Dados**, também é possível carregar **4 ocorrências demonstrativas em Porto Alegre (RS)** para testar o mapa e a fila de revisão MACVI imediatamente.
+> **Área Restrita e Dados de Demonstração:** a senha da equipe técnica é lida de `.streamlit/secrets.toml` (chave `[admin].password`, arquivo ignorado pelo Git). A chave `GEMINI_API_KEY` pode ser definida em `.streamlit/secrets.toml` ou na variável de ambiente — nunca é solicitada ao cidadão no portal público. Os ajustes de MACVI/Gemini (salvos em `data/settings.json`) e o botão para carregar **4 ocorrências demonstrativas em Porto Alegre (RS)** ficam em **Área restrita → Configurações**.
 
 ---
 

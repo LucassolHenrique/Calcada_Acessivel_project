@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+from datetime import datetime, timezone
 import html
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import cv2
 import folium
 from folium.plugins import HeatMap, MarkerCluster
 
@@ -12,10 +16,20 @@ from src.config import (
     CATEGORIES,
     DEFAULT_MAP_CENTER,
     DEFAULT_MAP_ZOOM,
-    MACVI_STATUS_LABELS,
-    REVIEW_STATUS_LABELS,
+    UPLOADS_DIR,
 )
 from src.geo_utils import validate_coordinates
+
+BRT_TZ = ZoneInfo("America/Sao_Paulo")
+
+PUBLIC_POPUP_STATUS: dict[str, str] = {
+    "auto_aprovado": "Confirmado",
+    "aprovado": "Confirmado",
+    "corrigido": "Confirmado",
+    "pendente": "Em análise",
+    "rejeitado": "Descartado",
+    "sem_ocorrencias": "Sem problemas identificados",
+}
 
 
 def _primary_category(occurrence: dict[str, Any]) -> str | None:
@@ -29,6 +43,40 @@ def _primary_category(occurrence: dict[str, Any]) -> str | None:
     return best.get("corrected_category") or best.get("category")
 
 
+def _format_popup_date(iso_str: str | None) -> str:
+    if not iso_str:
+        return "—"
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(BRT_TZ).strftime("%d/%m/%Y")
+    except ValueError:
+        return str(iso_str)
+
+
+def _thumbnail_data_uri(filename: str | None) -> str:
+    """Gera miniatura JPEG leve em base64 para exibir no popup do mapa."""
+    if not filename:
+        return ""
+    img_path = UPLOADS_DIR / filename
+    if not img_path.exists():
+        return ""
+    img = cv2.imread(str(img_path))
+    if img is None:
+        return ""
+    h, w = img.shape[:2]
+    max_w = 220
+    if w > max_w:
+        scale = max_w / float(w)
+        img = cv2.resize(img, (max_w, max(1, int(h * scale))))
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+    if not ok:
+        return ""
+    b64 = base64.b64encode(buf.tobytes()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
 def build_occurrences_map(
     occurrences: list[dict[str, Any]],
     *,
@@ -37,7 +85,7 @@ def build_occurrences_map(
     show_heatmap: bool = False,
     cluster_markers: bool = False,
 ) -> folium.Map:
-    """Gera um mapa Folium com marcadores coloridos por categoria e status MACVI."""
+    """Gera um mapa Folium (OpenStreetMap) com marcadores por categoria e situação."""
     geo_occurrences = [
         o for o in occurrences if validate_coordinates(o.get("latitude"), o.get("longitude"))
     ]
@@ -52,7 +100,7 @@ def build_occurrences_map(
 
     fmap = folium.Map(location=center, zoom_start=zoom, tiles="OpenStreetMap")
 
-    target_layer: Any = MarkerCluster(name="Ocorrências").add_to(fmap) if cluster_markers else fmap
+    target_layer: Any = MarkerCluster(name="Problemas").add_to(fmap) if cluster_markers else fmap
     heat_points: list[list[float]] = []
 
     for occ in geo_occurrences:
@@ -67,7 +115,7 @@ def build_occurrences_map(
             marker_icon = "times"
         elif review_status == "pendente":
             marker_color = "cadetblue"
-            marker_icon = "question"
+            marker_icon = "clock-o"
         elif spec:
             marker_color = spec.folium_color
             marker_icon = spec.folium_icon
@@ -75,37 +123,49 @@ def build_occurrences_map(
             marker_color = "green"
             marker_icon = "check"
 
-        cat_badges = []
+        cat_items: list[str] = []
+        seen_cats: set[str] = set()
         for det in occ.get("detections", []):
             eff_cat = det.get("corrected_category") or det.get("category")
-            if eff_cat == "nenhum":
+            if not eff_cat or eff_cat == "nenhum" or eff_cat in seen_cats:
                 continue
+            seen_cats.add(eff_cat)
             cspec = CATEGORIES.get(eff_cat)
             label = cspec.label if cspec else eff_cat
-            conf = float(det.get("confidence", 0.0))
-            cat_badges.append(f"<li><b>{html.escape(label)}</b> ({conf:.0%})</li>")
+            color = cspec.color_hex if cspec else "#1351B4"
+            cat_items.append(
+                f"<span style='display:inline-flex;align-items:center;gap:5px;margin-right:6px;'>"
+                f"<span style='width:8px;height:8px;border-radius:50%;background:{color};display:inline-block;'></span>"
+                f"<b>{html.escape(label)}</b></span>"
+            )
 
-        det_html = f"<ul style='margin:4px 0;padding-left:16px'>{''.join(cat_badges)}</ul>" if cat_badges else "<p>Sem detecções ativas.</p>"
-        address = html.escape(occ.get("address_note") or "Sem endereço informado")
-        macvi_label = html.escape(MACVI_STATUS_LABELS.get(occ.get("macvi_status", ""), occ.get("macvi_status", "")))
-        review_label = html.escape(REVIEW_STATUS_LABELS.get(review_status, review_status))
-        trust = float(occ.get("macvi_trust_score", 0.0))
+        det_html = "".join(cat_items) if cat_items else "<span>Sem problemas identificados</span>"
+        address = html.escape(occ.get("address_note") or "Porto Alegre, RS")
+        status_label = html.escape(PUBLIC_POPUP_STATUS.get(review_status, "Em análise"))
+        date_br = html.escape(_format_popup_date(occ.get("created_at")))
+
+        thumb_uri = _thumbnail_data_uri(occ.get("annotated_filename") or occ.get("image_filename"))
+        thumb_html = (
+            f"<img src='{thumb_uri}' alt='Foto do problema' "
+            f"style='width:100%;max-height:130px;object-fit:cover;border-radius:6px;margin-bottom:8px;' />"
+            if thumb_uri
+            else ""
+        )
 
         popup_html = f"""
-        <div style="font-family:sans-serif;min-width:220px;font-size:12px;">
-            <div style="font-weight:700;font-size:13px;margin-bottom:4px;">Ocorrência #{occ['id']}</div>
+        <div style="font-family:Raleway,sans-serif;min-width:220px;max-width:260px;font-size:12.5px;color:#333333;line-height:1.45;">
+            {thumb_html}
+            <div style="margin-bottom:6px;">{det_html}</div>
             <div><b>Local:</b> {address}</div>
-            <div><b>Status:</b> {review_label}</div>
-            <div><b>MACVI:</b> {macvi_label} ({trust:.0%})</div>
-            <div style="margin-top:4px;"><b>Detecções:</b>{det_html}</div>
-            <div style="color:#666;font-size:11px;">Coord: {lat:.5f}, {lon:.5f}</div>
+            <div><b>Situação:</b> {status_label}</div>
+            <div style="color:#555555;font-size:11.5px;margin-top:4px;">Registrado em {date_br}</div>
         </div>
         """
 
         folium.Marker(
             location=[lat, lon],
-            popup=folium.Popup(popup_html, max_width=300),
-            tooltip=f"#{occ['id']} — {spec.label if spec else 'Registro'} ({review_label})",
+            popup=folium.Popup(popup_html, max_width=280),
+            tooltip=f"{spec.label if spec else 'Registro'} — {status_label}",
             icon=folium.Icon(color=marker_color, icon=marker_icon, prefix="fa"),
         ).add_to(target_layer)
 
@@ -114,14 +174,14 @@ def build_occurrences_map(
             heat_points.append([lat, lon, weight])
 
     if show_heatmap and heat_points:
-        HeatMap(heat_points, radius=24, blur=18, min_opacity=0.35, name="Pontos críticos").add_to(fmap)
+        HeatMap(heat_points, radius=24, blur=18, min_opacity=0.35, name="Mapa de calor").add_to(fmap)
 
     folium.LayerControl().add_to(fmap)
     return fmap
 
 
 def build_location_picker_map(latitude: float, longitude: float, zoom: int = 16) -> folium.Map:
-    """Cria um mapa Folium simples para seleção/ajuste da localização de uma foto."""
+    """Cria um mapa Folium (OpenStreetMap) para seleção/ajuste da localização."""
     fmap = folium.Map(location=[latitude, longitude], zoom_start=zoom, tiles="OpenStreetMap")
     folium.Marker(
         location=[latitude, longitude],

@@ -29,34 +29,38 @@ def get_browser_geolocation_component() -> Any:
         flex-direction: column;
         gap: 0.35rem;
         margin: 0.15rem 0 0.45rem 0;
-        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        font-family: 'Rawline', 'Raleway', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
     #geo-btn {
         width: 100%;
-        min-height: 38px;
-        padding: 0.45rem 0.75rem;
-        border-radius: 8px;
-        border: 1px solid rgba(56, 189, 248, 0.42);
-        background: #111827;
-        color: #E2E8F0;
-        font-size: 0.875rem;
-        font-weight: 500;
+        min-height: 40px;
+        padding: 0 1.25rem;
+        border-radius: 100em;
+        border: 1.5px solid #1351B4;
+        background: #FFFFFF;
+        color: #1351B4;
+        font-size: 0.9375rem;
+        font-weight: 600;
         cursor: pointer;
-        transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+        transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
     }
     #geo-btn:hover:not(:disabled) {
-        border-color: #38BDF8;
-        background: rgba(56, 189, 248, 0.12);
-        color: #F8FAFC;
+        border-color: #1351B4;
+        background: #DBE8FB;
+        color: #0C326F;
+    }
+    #geo-btn:focus-visible {
+        outline: 4px dashed #C2850C;
+        outline-offset: 4px;
     }
     #geo-btn:disabled {
         opacity: 0.65;
         cursor: wait;
     }
     .geo-status {
-        font-size: 0.78rem;
-        color: #94A3B8;
-        min-height: 0.9rem;
+        font-size: 0.8125rem;
+        color: #555555;
+        min-height: 1rem;
     }
     """
     js_code = """

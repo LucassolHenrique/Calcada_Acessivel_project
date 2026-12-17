@@ -1,10 +1,22 @@
 [theme]
-base = "dark"
-primaryColor = "#38BDF8"
-backgroundColor = "#0B1120"
-secondaryBackgroundColor = "#111827"
-textColor = "#E2E8F0"
-font = "sans serif"
+base = "light"
+primaryColor = "#1351B4"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F8F8F8"
+textColor = "#333333"
+linkColor = "#1351B4"
+borderColor = "#CCCCCC"
+baseRadius = "8px"
+font = "Rawline, Raleway, sans-serif"
+headingFont = "Rawline, Raleway, sans-serif"
+showWidgetBorder = true
+
+[client]
+toolbarMode = "minimal"
+showSidebarNavigation = false
 
 [browser]
 gatherUsageStats = false
+
+[server]
+enableStaticServing = true

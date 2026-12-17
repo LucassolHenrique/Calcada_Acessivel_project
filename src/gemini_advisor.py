@@ -14,14 +14,15 @@ from src.config import CATEGORIES
 from src.macvi import MacviReport
 from src.models import Detection
 
-DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
-AVAILABLE_GEMINI_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+AVAILABLE_GEMINI_MODELS = ["gemini-2.5-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
 DEFAULT_GEMINI_TIMEOUT_SECONDS = 30.0
 
 SYSTEM_INSTRUCTION = (
     "Você é um especialista em acessibilidade urbana (NBR 9050 e ODS 11). "
-    "Analise fotos de calçadas junto com o diagnóstico do detector YOLO e da camada MACVI, "
-    "responda sempre em português do Brasil seguindo exatamente o JSON schema."
+    "Analise diretamente a fotografia da calçada para identificar problemas reais de acessibilidade "
+    "(pavimento_danificado, desnivel, obstaculo), considerando também o diagnóstico auxiliar do detector local e da camada MACVI. "
+    "Responda sempre em português do Brasil seguindo exatamente o JSON schema."
 )
 
 
@@ -32,6 +33,16 @@ class GeminiConfigurationError(RuntimeError):
 class GeminiAccessibilityReport(BaseModel):
     """Laudo estruturado retornado pela análise multimodal do Google Gemini."""
 
+    categorias_identificadas: list[Literal["pavimento_danificado", "desnivel", "obstaculo"]] = Field(
+        default_factory=list,
+        description=(
+            "Lista das categorias de problemas de acessibilidade visíveis na foto: "
+            "'pavimento_danificado' (buracos, rachaduras, piso quebrado), "
+            "'desnivel' (placas levantadas, degraus abruptos), "
+            "'obstaculo' (objetos, postes, entulho ou veículos bloqueando a passagem). "
+            "Deixe vazia se a calçada estiver íntegra e acessível."
+        ),
+    )
     resumo_executivo: str = Field(
         description="Síntese técnica e objetiva dos problemas de acessibilidade observados na imagem."
     )
@@ -219,10 +230,12 @@ def build_sidewalk_prompt(
         f"Diagnóstico da camada MACVI (status={macvi_status}, confiabilidade={trust_score:.0%}):\n"
         f"{alerts_summary}\n\n"
         "Com base na imagem real e nesses dados técnicos:\n"
-        "1. Avalie o risco para pedestres, idosos e pessoas com deficiência.\n"
-        "2. Dê uma segunda opinião clara validando ou corrigindo os achados locais e os alertas da MACVI.\n"
-        "3. Recomende a intervenção urbana adequada.\n"
-        "4. Redija um texto formal e objetivo pronto para abertura de protocolo 156 na prefeitura."
+        "1. Identifique visualmente na foto quais problemas existem e preencha `categorias_identificadas` "
+        "usando apenas as chaves válidas (`pavimento_danificado`, `desnivel`, `obstaculo`), mesmo que o detector local não tenha encontrado.\n"
+        "2. Avalie o risco para pedestres, idosos e pessoas com deficiência.\n"
+        "3. Dê uma opinião clara descrevendo o que aparece na imagem e validando ou corrigindo os achados locais e os alertas da MACVI.\n"
+        "4. Recomende a intervenção urbana adequada.\n"
+        "5. Redija um texto formal e objetivo pronto para abertura de protocolo 156 na prefeitura."
     )
 
 
@@ -272,20 +285,34 @@ def analyze_sidewalk_with_gemini(
         resolved_key, _ = resolve_gemini_api_key(api_key)
         if not resolved_key:
             raise GeminiConfigurationError(
-                "Chave GEMINI_API_KEY não configurada. Informe na barra lateral ou defina a variável de ambiente."
+                "Chave GEMINI_API_KEY não configurada. Defina em .streamlit/secrets.toml ou na variável de ambiente."
             )
         from google import genai
+        from google.genai import types
 
         client_kwargs: dict[str, Any] = {"api_key": resolved_key}
         if timeout_seconds and timeout_seconds > 0:
-            client_kwargs["http_options"] = {"timeout": int(timeout_seconds * 1000)}
+            client_kwargs["http_options"] = {"timeout": int(max(timeout_seconds, 10.0) * 1000)}
 
+        jpeg_bytes = base64.b64decode(image_b64)
         with genai.Client(**client_kwargs) as owned_client:
-            interaction = owned_client.interactions.create(**request_kwargs)
+            response = owned_client.models.generate_content(
+                model=model,
+                contents=[
+                    prompt,
+                    types.Part.from_bytes(data=jpeg_bytes, mime_type="image/jpeg"),
+                ],
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    response_mime_type="application/json",
+                    response_schema=GeminiAccessibilityReport,
+                ),
+            )
+        output_text = getattr(response, "text", None)
     else:
         interaction = client.interactions.create(**request_kwargs)
+        output_text = getattr(interaction, "output_text", None)
 
-    output_text = getattr(interaction, "output_text", None)
     if not output_text:
         raise RuntimeError("O modelo Gemini não retornou conteúdo JSON na resposta.")
 
